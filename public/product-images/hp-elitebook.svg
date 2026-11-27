@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 450" fill="none">
+  <defs>
+    <linearGradient id="hp-bg" x1="0" y1="0" x2="600" y2="450" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#f1f5f9"/>
+    </linearGradient>
+    <linearGradient id="hp-metal" x1="100" y1="50" x2="500" y2="350" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e2e8f0"/>
+      <stop offset="50%" stop-color="#cbd5e1"/>
+      <stop offset="100%" stop-color="#94a3b8"/>
+    </linearGradient>
+    <linearGradient id="hp-screen" x1="120" y1="70" x2="480" y2="280" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#020617"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+  </defs>
+  <rect width="600" height="450" rx="20" fill="url(#hp-bg)"/>
+  <ellipse cx="300" cy="370" rx="220" ry="16" fill="#000" opacity="0.07"/>
+  <!-- Display Lid -->
+  <rect x="110" y="55" width="380" height="245" rx="12" fill="url(#hp-metal)" stroke="#cbd5e1" stroke-width="1.5"/>
+  <rect x="122" y="67" width="356" height="221" rx="6" fill="url(#hp-screen)"/>
+  <!-- Screen Glow -->
+  <path d="M122 220 Q 250 170 350 210 T 478 190 L 478 288 L 122 288 Z" fill="#0ea5e9" opacity="0.2"/>
+  <circle cx="300" cy="61" r="2.5" fill="#64748b"/>
+  <!-- HP Minimal Slash Logo -->
+  <g transform="translate(294, 276)">
+    <line x1="0" y1="8" x2="5" y2="-4" stroke="#64748b" stroke-width="2.2" stroke-linecap="round"/>
+    <line x1="5" y1="8" x2="10" y2="-4" stroke="#64748b" stroke-width="2.2" stroke-linecap="round"/>
+  </g>
+  <!-- Base -->
+  <path d="M70 300 L 530 300 L 515 355 L 85 355 Z" fill="url(#hp-metal)" stroke="#cbd5e1" stroke-width="1"/>
+  <!-- Keyboard & Glass Trackpad -->
+  <rect x="135" y="306" width="330" height="26" rx="3" fill="#334155"/>
+  <rect x="250" y="336" width="100" height="15" rx="3" fill="#cbd5e1" stroke="#94a3b8" stroke-width="1"/>
+  <text x="300" y="415" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="700" fill="#475569" text-anchor="middle" letter-spacing="1.5">HP ELITEBOOK • PRECISION ALUMINUM</text>
+</svg>

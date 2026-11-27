@@ -27,6 +27,12 @@ const origin = siteUrl.origin;
 const routes = [
   '/',
   '/shop',
+  '/shop/business-laptops',
+  '/shop/premium-business-laptops',
+  '/shop/convertible-touchscreen',
+  '/shop/workstations',
+  '/shop/macbooks',
+  '/shop/tablets',
   '/shop/laptops',
   '/shop/desktop-computers',
   '/shop/custom-pc-builds',
@@ -34,6 +40,12 @@ const routes = [
   '/shop/monitors',
   '/shop/accessories',
 ];
+
+const { CATALOG_PRODUCTS } = await import('../src/data/catalogProducts.ts');
+for (const product of CATALOG_PRODUCTS) {
+  if (product.id) routes.push(`/product/${encodeURIComponent(product.id)}`);
+  if (product.slug && product.slug !== product.id) routes.push(`/product/${encodeURIComponent(product.slug)}`);
+}
 const urls = routes.map((route) => `  <url><loc>${origin}${route}</loc></url>`).join('\n');
 const sitemap = [
   '<?xml version="1.0" encoding="UTF-8"?>',

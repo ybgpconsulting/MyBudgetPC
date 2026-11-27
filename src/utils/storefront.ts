@@ -33,6 +33,54 @@ export function getConditionGradeLabel(condition: string): string {
   return ['A+', 'A', 'B', 'C'].includes(grade) ? `Grade ${grade}` : condition;
 }
 
+export function mapStoreCategory(categoryRaw: string, model = '', brand = '', display = ''): string {
+  const m = model.toLowerCase();
+  const d = display.toLowerCase();
+  const c = categoryRaw.toLowerCase();
+  const b = brand.toLowerCase();
+
+  if (c.includes('tablet') || m.includes('ipad')) {
+    return 'Tablets';
+  }
+  if (c.includes('workstation') || m.includes('precision') || m.includes('zbook')) {
+    return 'Workstations';
+  }
+  if (c.includes('macbook') || b.includes('apple') && m.includes('macbook')) {
+    return 'MacBooks';
+  }
+  if (c.includes('2-in-1') || d.includes('detachable') || d.includes('touch') || m.includes('surface') || m.includes('x360') || m.includes('yoga')) {
+    return 'Convertible & Touchscreen';
+  }
+  if (
+    m.includes('latitude 7') ||
+    m.includes('elitebook 640 g10') ||
+    m.includes('elitebook 830 g8') ||
+    m.includes('x1 carbon')
+  ) {
+    return 'Premium Business Laptops';
+  }
+  if (c === 'laptop' || c === 'laptops') {
+    return 'Business Laptops';
+  }
+  return categoryRaw || 'Business Laptops';
+}
+
+export function getModelFamilyImage(brand = '', model = '', category = ''): string {
+  const m = model.toLowerCase();
+  const b = brand.toLowerCase();
+
+  if (m.includes('ipad')) return '/product-images/ipad.svg';
+  if (m.includes('macbook pro')) return '/product-images/macbook-pro.svg';
+  if (m.includes('macbook air')) return '/product-images/macbook-air.svg';
+  if (m.includes('surface')) return '/product-images/surface-book.svg';
+  if (m.includes('precision')) return '/product-images/dell-precision.svg';
+  if (m.includes('zbook')) return '/product-images/hp-zbook.svg';
+  if (m.includes('thinkpad')) return '/product-images/thinkpad.svg';
+  if (b.includes('dell') || m.includes('latitude')) return '/product-images/dell-latitude.svg';
+  if (b.includes('hp') || m.includes('elitebook') || m.includes('probook')) return '/product-images/hp-elitebook.svg';
+  return '/product-placeholder.svg';
+}
+
 export function isValidEnquiryPhone(value: string): boolean {
   const digits = value.replace(/\D/g, '');
   return /^[+()\d\s-]+$/.test(value) && digits.length >= 7 && digits.length <= 15;

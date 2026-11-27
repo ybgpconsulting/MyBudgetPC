@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 450" fill="none">
+  <defs>
+    <linearGradient id="sb-bg" x1="0" y1="0" x2="600" y2="450" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fdfdfd"/>
+      <stop offset="100%" stop-color="#f0f2f5"/>
+    </linearGradient>
+    <linearGradient id="sb-mag" x1="100" y1="50" x2="500" y2="350" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e2e8f0"/>
+      <stop offset="100%" stop-color="#cbd5e1"/>
+    </linearGradient>
+  </defs>
+  <rect width="600" height="450" rx="20" fill="url(#sb-bg)"/>
+  <ellipse cx="300" cy="370" rx="220" ry="15" fill="#000" opacity="0.08"/>
+  <!-- Tablet Display Unit (Detachable) -->
+  <rect x="120" y="55" width="360" height="240" rx="14" fill="url(#sb-mag)" stroke="#94a3b8" stroke-width="1.5"/>
+  <rect x="134" y="69" width="332" height="212" rx="6" fill="#0f172a"/>
+  <!-- Windows Logo on screen -->
+  <g transform="translate(292, 165)">
+    <rect x="0" y="0" width="7" height="7" fill="#0ea5e9"/>
+    <rect x="9" y="0" width="7" height="7" fill="#0ea5e9"/>
+    <rect x="0" y="9" width="7" height="7" fill="#0ea5e9"/>
+    <rect x="9" y="9" width="7" height="7" fill="#0ea5e9"/>
+  </g>
+  <!-- Fulcrum Hinge -->
+  <rect x="230" y="293" width="140" height="8" rx="3" fill="#64748b"/>
+  <!-- Base Keyboard -->
+  <path d="M75 300 L 525 300 L 512 355 L 88 355 Z" fill="url(#sb-mag)" stroke="#94a3b8" stroke-width="1.2"/>
+  <rect x="138" y="306" width="324" height="26" rx="3" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>
+  <rect x="250" y="336" width="100" height="15" rx="3" fill="#ffffff" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="300" y="415" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="700" fill="#475569" text-anchor="middle" letter-spacing="1.5">MICROSOFT SURFACE BOOK 2 • DETACHABLE 2-IN-1</text>
+</svg>

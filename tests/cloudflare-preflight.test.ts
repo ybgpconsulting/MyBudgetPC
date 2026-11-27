@@ -11,6 +11,7 @@ const validConfig = {
     binding: 'DB',
     database_name: 'my-budget-pc',
     database_id: '123e4567-e89b-42d3-a456-426614174000',
+    migrations_dir: 'db/d1-migrations',
   }],
 };
 const validSiteUrl = 'https://store.example';
@@ -25,6 +26,28 @@ test('Cloudflare preflight blocks deployments without a verified D1 binding', ()
   assert.ok(errors.some((error) => error.includes('verified My Budget PC D1 database')));
 });
 
+test('Cloudflare preflight requires the normalized D1 migration directory', () => {
+  const configWithoutMigrations = {
+    ...validConfig,
+    d1_databases: [{ ...validConfig.d1_databases[0], migrations_dir: 'db/legacy' }],
+  };
+  assert.ok(validateCloudflareLaunch(configWithoutMigrations, validSiteUrl, 'false')
+    .some((error) => error.includes('db/d1-migrations')));
+});
+
+test('Cloudflare preflight requires a valid login rate limiter for Workers', () => {
+  const configWithoutLimiter = { ...validConfig, ratelimits: [] };
+  assert.ok(validateCloudflareLaunch(configWithoutLimiter, validSiteUrl, 'false')
+    .some((error) => error.includes('LOGIN_RATE_LIMITER binding required by staff login')));
+
+  const configWithInvalidLimiter = {
+    ...validConfig,
+    ratelimits: [{ name: 'LOGIN_RATE_LIMITER', namespace_id: '0', simple: { limit: 5, period: 60 } }],
+  };
+  assert.ok(validateCloudflareLaunch(configWithInvalidLimiter, validSiteUrl, 'false')
+    .some((error) => error.includes('positive namespace ID')));
+});
+
 test('Cloudflare preflight requires a production HTTPS origin', () => {
   for (const siteUrl of ['', 'http://store.example', 'https://store.example/shop', 'https://localhost']) {
     assert.ok(validateCloudflareLaunch(validConfig, siteUrl, 'false')
@@ -36,8 +59,14 @@ test('Cloudflare preflight permits a workers.dev preview without a canonical ori
   assert.deepEqual(validateCloudflareLaunch(validConfig, '', 'false', true), []);
 });
 
-test('Cloudflare preflight prevents demo catalogue builds', () => {
+test('Cloudflare preflight prevents demo catalogue builds for production', () => {
   assert.ok(validateCloudflareLaunch(validConfig, validSiteUrl, 'true')
+    .some((error) => error.includes('VITE_DEMO_CATALOG')));
+});
+
+test('Cloudflare preflight allows demo catalogue only for a workers.dev preview', () => {
+  assert.deepEqual(validateCloudflareLaunch(validConfig, '', 'true', true), []);
+  assert.ok(validateCloudflareLaunch(validConfig, validSiteUrl, 'true', false)
     .some((error) => error.includes('VITE_DEMO_CATALOG')));
 });
 

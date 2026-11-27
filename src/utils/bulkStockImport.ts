@@ -21,8 +21,19 @@ export async function readBulkStockRows(file: File): Promise<Record<string, unkn
     }
     sheetRows = result.data;
   } else {
-    const sheets = await readXlsxFile(file);
-    sheetRows = sheets[0]?.data || [];
+    try {
+      const sheets = (await (readXlsxFile as unknown as (f: File, opt?: unknown) => Promise<unknown>)(file, { getSheets: true })) as unknown;
+      if (Array.isArray(sheets) && sheets.length > 0 && typeof sheets[0] === 'object' && sheets[0] !== null && 'sheet' in sheets[0]) {
+        const target = (sheets as { sheet: string; data: unknown[][] }[]).find(s => s.sheet === 'Website Catalogue')
+          || (sheets as { sheet: string; data: unknown[][] }[]).find(s => s.sheet !== 'Read Me')
+          || (sheets as { sheet: string; data: unknown[][] }[])[0];
+        sheetRows = target?.data || [];
+      } else {
+        sheetRows = (sheets as unknown as unknown[][]) || [];
+      }
+    } catch {
+      sheetRows = (await readXlsxFile(file)) as unknown as unknown[][];
+    }
   }
 
   if (sheetRows.length === 0) {

@@ -13,13 +13,22 @@ const AppContent: React.FC = () => {
   const { activeView, activeDetailId, filters, getPhoneById } = useInventory();
   const { user, loading: authLoading } = useAuth();
   const [pathname, setPathname] = useState(window.location.pathname);
-  const isStaffRoute = ['/login', '/admin', '/sales'].some((path) => pathname.startsWith(path));
+  const isPreviewDemoCatalog = import.meta.env.MODE === 'preview'
+    && import.meta.env.VITE_DEMO_CATALOG === 'true';
+  const isRequestedStaffRoute = ['/login', '/admin', '/sales'].some((path) => pathname.startsWith(path));
+  const isStaffRoute = isRequestedStaffRoute && !isPreviewDemoCatalog;
 
   useEffect(() => {
     const handlePopState = () => setPathname(window.location.pathname);
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
+
+  useEffect(() => {
+    if (!isPreviewDemoCatalog || !isRequestedStaffRoute) return;
+    window.history.replaceState(null, '', '/');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  }, [isPreviewDemoCatalog, isRequestedStaffRoute]);
 
   useEffect(() => {
     const product = activeDetailId ? getPhoneById(activeDetailId) : undefined;

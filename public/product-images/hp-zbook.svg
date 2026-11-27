@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 450" fill="none">
+  <defs>
+    <linearGradient id="zb-bg" x1="0" y1="0" x2="600" y2="450" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="100%" stop-color="#e2e8f0"/>
+    </linearGradient>
+    <linearGradient id="zb-metal" x1="100" y1="50" x2="500" y2="350" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2d3748"/>
+      <stop offset="100%" stop-color="#1a202c"/>
+    </linearGradient>
+  </defs>
+  <rect width="600" height="450" rx="20" fill="url(#zb-bg)"/>
+  <ellipse cx="300" cy="370" rx="225" ry="17" fill="#000" opacity="0.1"/>
+  <rect x="105" y="52" width="390" height="248" rx="10" fill="url(#zb-metal)" stroke="#4a5568" stroke-width="1.5"/>
+  <rect x="117" y="64" width="366" height="224" rx="4" fill="#0b0f19"/>
+  <!-- Z Logo -->
+  <text x="300" y="170" font-family="'JetBrains Mono', monospace" font-size="48" font-weight="900" fill="#38bdf8" opacity="0.3" text-anchor="middle">Z</text>
+  <!-- Base -->
+  <path d="M65 300 L 535 300 L 518 358 L 82 358 Z" fill="url(#zb-metal)" stroke="#4a5568" stroke-width="1.2"/>
+  <rect x="130" y="306" width="340" height="27" rx="3" fill="#111827"/>
+  <rect x="245" y="337" width="110" height="17" rx="3" fill="#2d3748" stroke="#4a5568" stroke-width="1"/>
+  <text x="300" y="415" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="700" fill="#1e293b" text-anchor="middle" letter-spacing="1.5">HP ZBOOK STUDIO • HIGH-PERFORMANCE WORKSTATION</text>
+</svg>

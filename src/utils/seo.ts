@@ -49,36 +49,42 @@ export function updateMetaTags(config: SeoConfig) {
   }
 
   const product = config.product;
+  const isAvailable = product.availableQuantity !== undefined
+    ? product.availableQuantity > 0
+    : product.status === 'Available';
   const schema: Record<string, unknown> = {
     '@context': 'https://schema.org',
     '@type': 'Product',
     name: `${product.brand} ${product.model}`,
-    image: product.images.length > 0 ? product.images.map(image => resolveImageUrl(image)) : ['/product-placeholder.svg'],
+    image: product.images.length > 0
+      ? product.images.map(image => new URL(resolveImageUrl(image), canonical).toString())
+      : [new URL('/product-placeholder.svg', canonical).toString()],
     description: product.conditionDescription || `${product.brand} ${product.model} product listing.`,
     sku: product.stockTag || product.id,
     brand: { '@type': 'Brand', name: product.brand },
     category: product.category || 'Computer equipment',
-  };
+    itemCondition: 'https://schema.org/RefurbishedCondition',
+    ...(product.price > 0 ? {
+      offers: {
+        '@type': 'Offer',
+        url: canonical,
+        priceCurrency: SITE_CONFIG.currency,
+        price: product.price,
+        availability: isAvailable
+          ? 'https://schema.org/InStock'
+          : 'https://schema.org/OutOfStock',
+        itemCondition: 'https://schema.org/RefurbishedCondition',
+      },
+    } : {}),
+};
 
-  if (product.price > 0) {
-    schema.offers = {
-      '@type': 'Offer',
-      url: canonical,
-      priceCurrency: SITE_CONFIG.currency,
-      price: product.price,
-      availability: product.status === 'Available'
-        ? 'https://schema.org/InStock'
-        : 'https://schema.org/OutOfStock',
-    };
-  }
-
-  if (existingSchema) {
-    existingSchema.textContent = JSON.stringify(schema);
-  } else {
-    const script = document.createElement('script');
-    script.id = 'dynamic-product-schema';
-    script.type = 'application/ld+json';
-    script.textContent = JSON.stringify(schema);
-    document.head.appendChild(script);
-  }
+if (existingSchema) {
+  existingSchema.textContent = JSON.stringify(schema);
+} else {
+  const script = document.createElement('script');
+  script.id = 'dynamic-product-schema';
+  script.type = 'application/ld+json';
+  script.textContent = JSON.stringify(schema);
+  document.head.appendChild(script);
+}
 }

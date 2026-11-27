@@ -40,6 +40,18 @@ export function validateCloudflareLaunch(config, siteUrl, demoCatalog, preview =
       || !config.assets.run_worker_first.includes('/api/*')) {
       errors.push('Worker API routes must run before static asset handling.');
     }
+    const loginRateLimiter = config.ratelimits?.find((binding) => binding.name === 'LOGIN_RATE_LIMITER');
+    if (!loginRateLimiter) {
+      errors.push('Configure the LOGIN_RATE_LIMITER binding required by staff login.');
+    } else {
+      const namespaceId = String(loginRateLimiter.namespace_id ?? '');
+      const limit = loginRateLimiter.simple?.limit;
+      const period = loginRateLimiter.simple?.period;
+      if (!/^\d+$/.test(namespaceId) || !Number.isSafeInteger(Number(namespaceId)) || Number(namespaceId) < 1
+        || !Number.isSafeInteger(limit) || limit < 1 || ![10, 60].includes(period)) {
+        errors.push('Configure LOGIN_RATE_LIMITER with a positive namespace ID, request limit, and supported period.');
+      }
+    }
   }
 
   const database = config.d1_databases?.find((binding) => binding.binding === 'DB');
@@ -51,6 +63,9 @@ export function validateCloudflareLaunch(config, siteUrl, demoCatalog, preview =
     }
     if (!uuidPattern.test(database.database_id || '')) {
       errors.push('Set the verified Cloudflare D1 database UUID for the DB binding.');
+    }
+    if (!isPages && database.migrations_dir !== 'db/d1-migrations') {
+      errors.push('Configure the Worker D1 migrations directory as db/d1-migrations.');
     }
   }
 
@@ -68,7 +83,7 @@ export function validateCloudflareLaunch(config, siteUrl, demoCatalog, preview =
     }
   }
 
-  if (demoCatalog?.trim().toLowerCase() === 'true') {
+  if (demoCatalog?.trim().toLowerCase() === 'true' && !preview) {
     errors.push('VITE_DEMO_CATALOG must not enable demo data for a Cloudflare production deploy.');
   }
 
@@ -83,9 +98,9 @@ async function main(configPath = 'wrangler.jsonc') {
     throw new Error(`Unable to read valid JSON from ${configPath}: ${error instanceof Error ? error.message : String(error)}`);
   }
 
-  const schema = await readFile(resolve(projectRoot, 'db/my-budget-pc-state.sql'), 'utf8');
-  if (!schema.includes('CREATE TABLE IF NOT EXISTS my_budget_pc_state')) {
-    throw new Error('D1 schema file does not create the expected my_budget_pc_state table.');
+  const migration = await readFile(resolve(projectRoot, 'db/d1-migrations/0001_normalized_storage.sql'), 'utf8');
+  if (!migration.includes('CREATE TABLE products') || !migration.includes('CREATE TABLE inventory_units')) {
+    throw new Error('D1 migration does not create the normalized products and inventory tables.');
   }
 
   const preview = process.argv.includes('--preview');
@@ -105,7 +120,7 @@ async function main(configPath = 'wrangler.jsonc') {
   console.info(preview
     ? 'Temporary workers.dev preview preflight passed; VITE_SITE_URL and sitemap generation are optional.'
     : 'Cloudflare static deployment preflight passed.');
-  console.info('Still verify the remote D1 schema, Worker secrets, domain routing, backups, and production data suitability before launch.');
+  console.info('Verify applied D1 migrations, Worker secrets, domain routing, backups, inventory, and production data before launch.');
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

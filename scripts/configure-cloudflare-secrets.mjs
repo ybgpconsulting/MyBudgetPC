@@ -69,11 +69,67 @@ export function putSecret(key, value) {
   });
 }
 
-async function promptIfMissing(rl, label, currentValue, isSecret = false) {
+async function promptIfMissing(rl, label, currentValue) {
   if (currentValue) return currentValue;
   if (!input.isTTY) return '';
   const answer = await rl.question(`${label}: `);
   return answer.trim();
+}
+
+function promptSecret(label) {
+  if (!input.isTTY || typeof input.setRawMode !== 'function') return Promise.resolve(null);
+
+  return new Promise((resolvePromise, rejectPromise) => {
+    const wasRaw = input.isRaw;
+    const wasPaused = input.isPaused();
+    let value = '';
+    let finished = false;
+
+    const cleanup = () => {
+      input.removeListener('data', onData);
+      input.removeListener('error', onError);
+      input.setRawMode(wasRaw);
+      input.setEncoding(null);
+      if (wasPaused) input.pause();
+      output.write('\n');
+    };
+    const finish = (result) => {
+      if (finished) return;
+      finished = true;
+      cleanup();
+      resolvePromise(result);
+    };
+    const onData = (chunk) => {
+      for (const character of chunk) {
+        if (character === '\r' || character === '\n') {
+          finish(value);
+          return;
+        }
+        if (character === '\u0003' || character === '\u0004') {
+          finish(null);
+          return;
+        }
+        if (character === '\u007f' || character === '\b') {
+          value = Array.from(value).slice(0, -1).join('');
+        } else if (character >= ' ') {
+          value += character;
+        }
+      }
+    };
+    const onError = (error) => {
+      if (finished) return;
+      finished = true;
+      cleanup();
+      rejectPromise(error);
+    };
+
+    output.write(`${label}: `);
+    input.setEncoding('utf8');
+    input.setRawMode(true);
+    input.on('data', onData);
+    input.once('error', onError);
+    input.resume();
+  });
 }
 
 async function main() {
@@ -90,18 +146,22 @@ async function main() {
   let salesEmail = process.env.MBPC_SALES_EMAIL?.trim() || '';
   let salesPassword = process.env.MBPC_SALES_PASSWORD || '';
 
-  if ((!adminEmail || !adminPassword) && input.isTTY) {
+  if (!adminEmail && input.isTTY) {
     const rl = readline.createInterface({ input, output });
     try {
-      if (!adminEmail) {
-        adminEmail = await promptIfMissing(rl, 'Enter MBPC_ADMIN_EMAIL');
-      }
-      if (!adminPassword) {
-        adminPassword = await promptIfMissing(rl, 'Enter MBPC_ADMIN_PASSWORD (min 12 chars)', '', true);
-      }
+      adminEmail = await promptIfMissing(rl, 'Enter MBPC_ADMIN_EMAIL', adminEmail);
     } finally {
       rl.close();
     }
+  }
+
+  if (!adminPassword && input.isTTY) {
+    const password = await promptSecret('Enter MBPC_ADMIN_PASSWORD (min 12 chars)');
+    if (password === null) {
+      console.info('Secret entry cancelled.');
+      return;
+    }
+    adminPassword = password;
   }
 
   const errors = validateSecretInputs({

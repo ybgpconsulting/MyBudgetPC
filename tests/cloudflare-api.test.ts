@@ -1,36 +1,73 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { onRequest } from '../functions/api/[[path]]';
 
 class MemoryD1 {
-  private row: { revision: number; value: string } | null = null;
+  private readonly database = new DatabaseSync(':memory:');
+  private batchQueue: Promise<void> = Promise.resolve();
 
-  constructor(private readonly queryError?: (query: string) => Error | undefined) {}
+  constructor(private readonly queryError?: (query: string) => Error | undefined) {
+    this.database.exec('PRAGMA foreign_keys = ON;');
+    this.database.exec(`
+      CREATE TABLE my_budget_pc_state (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        revision INTEGER NOT NULL DEFAULT 0,
+        value TEXT NOT NULL,
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      INSERT INTO my_budget_pc_state (id, revision, value)
+      VALUES (1, 0, '{"products":[],"reservations":[],"sales":[],"customers":[]}');
+    `);
+    this.database.exec(readFileSync(
+      new URL('../db/d1-migrations/0001_normalized_storage.sql', import.meta.url),
+      'utf8',
+    ));
+  }
 
   prepare(query: string) {
-    const createStatement = (values: unknown[] = []) => ({
-      bind: (...bound: unknown[]) => createStatement(bound),
+    const createStatement = (values: SQLInputValue[] = []) => ({
+      bind: (...bound: unknown[]) => createStatement(bound as SQLInputValue[]),
       first: async <T,>() => {
         const error = this.queryError?.(query);
         if (error) throw error;
-        if (query.includes('SELECT 1')) return { ok: 1 } as T;
-        return this.row as T | null;
+        return (this.database.prepare(query).get(...values) as T | undefined) || null;
+      },
+      all: async <T,>() => {
+        const error = this.queryError?.(query);
+        if (error) throw error;
+        return {
+          results: this.database.prepare(query).all(...values) as T[],
+          success: true,
+          meta: { changes: 0 },
+        };
       },
       run: async <T,>() => {
         const error = this.queryError?.(query);
         if (error) throw error;
-        if (query.startsWith('INSERT OR IGNORE') && !this.row) {
-          this.row = { revision: 0, value: String(values[0]) };
-          return { success: true, meta: { changes: 1 } };
-        }
-        if (query.startsWith('UPDATE my_budget_pc_state') && this.row?.revision === Number(values[1])) {
-          this.row = { revision: this.row.revision + 1, value: String(values[0]) };
-          return { success: true, meta: { changes: 1 } };
-        }
-        return { success: true, meta: { changes: 0 } };
+        const result = this.database.prepare(query).run(...values);
+        return { success: true, meta: { changes: Number(result.changes) } };
       },
     });
     return createStatement();
+  }
+
+  batch<T = unknown>(statements: ReturnType<MemoryD1['prepare']>[]) {
+    const operation = this.batchQueue.then(async () => {
+      this.database.exec('BEGIN');
+      try {
+        const results = [];
+        for (const item of statements) results.push(await item.run<T>());
+        this.database.exec('COMMIT');
+        return results;
+      } catch (error) {
+        this.database.exec('ROLLBACK');
+        throw error;
+      }
+    });
+    this.batchQueue = operation.then(() => undefined, () => undefined);
+    return operation;
   }
 }
 
@@ -42,8 +79,13 @@ const authConfig = {
   MBPC_SALES_PASSWORD: 'local-test-sales-password',
 };
 
+const allowLoginRateLimiter = {
+  limit: async () => ({ success: true }),
+};
+
 const makeRequest = (path: string, method = 'GET', body?: unknown, token?: string) => {
   const headers = new Headers();
+  headers.set('cf-connecting-ip', '203.0.113.1');
   if (body !== undefined) headers.set('content-type', 'application/json');
   if (token) headers.set('authorization', `Bearer ${token}`);
   return new Request(`https://store.example${path}`, {
@@ -65,6 +107,38 @@ const makeUploadRequest = (token: string | undefined, bytes: Uint8Array, content
   });
 };
 
+function makeImagesBinding() {
+  const uploaded: Array<{ image: ArrayBuffer; options: { filename: string; metadata: Record<string, unknown>; requireSignedURLs: boolean } }> = [];
+  const deleted: string[] = [];
+  const imageId = '550e8400-e29b-41d4-a716-446655440000';
+  return {
+    imageId,
+    uploaded,
+    deleted,
+    binding: {
+      hosted: {
+        upload: async (
+          image: ArrayBuffer,
+          options: { filename: string; metadata: Record<string, unknown>; requireSignedURLs: boolean },
+        ) => {
+          if (image.byteLength < 24) throw new Error('Image decoder rejected the file.');
+          uploaded.push({ image, options });
+          return {
+            id: imageId,
+            variants: [`https://imagedelivery.net/account/${imageId}/public`],
+          };
+        },
+        image: (id: string) => ({
+          delete: async () => {
+            deleted.push(id);
+            return true;
+          },
+        }),
+      },
+    },
+  };
+}
+
 async function call(
   db: MemoryD1,
   path: string,
@@ -72,12 +146,60 @@ async function call(
   body?: unknown,
   token?: string,
   config: typeof authConfig | Record<string, never> = {},
+  loginRateLimiter: { limit(options: { key: string }): Promise<{ success: boolean }> } = allowLoginRateLimiter,
 ) {
   return onRequest({
     request: makeRequest(path, method, body, token),
-    env: { DB: db, ...config },
+    env: { DB: db, ...config, LOGIN_RATE_LIMITER: loginRateLimiter },
   });
 }
+
+test('Worker login rate limiting rejects excess attempts for the trusted client IP', async () => {
+  const db = new MemoryD1();
+  let observedKey: string | undefined;
+  const limiter = {
+    limit: async ({ key }: { key: string }) => {
+      observedKey = key;
+      return { success: false };
+    },
+  };
+
+  const response = await call(db, '/api/auth/login', 'POST', {
+    email: authConfig.MBPC_ADMIN_EMAIL,
+    password: authConfig.MBPC_ADMIN_PASSWORD,
+  }, undefined, authConfig, limiter);
+
+  assert.equal(response.status, 429);
+  assert.equal(response.headers.get('retry-after'), '60');
+  assert.equal(observedKey, '203.0.113.1');
+});
+
+test('Worker login fails closed when login rate limiting is not configured', async () => {
+  const db = new MemoryD1();
+  const response = await onRequest({
+    request: makeRequest('/api/auth/login', 'POST', {
+      email: authConfig.MBPC_ADMIN_EMAIL,
+      password: authConfig.MBPC_ADMIN_PASSWORD,
+    }),
+    env: { DB: db, ...authConfig },
+  });
+
+  assert.equal(response.status, 503);
+});
+
+test('Worker login fails closed when the rate limiter is unavailable', async () => {
+  const db = new MemoryD1();
+  const response = await call(db, '/api/auth/login', 'POST', {
+    email: authConfig.MBPC_ADMIN_EMAIL,
+    password: authConfig.MBPC_ADMIN_PASSWORD,
+  }, undefined, authConfig, {
+    limit: async () => {
+      throw new Error('test rate limiter failure');
+    },
+  });
+
+  assert.equal(response.status, 503);
+});
 
 test('Pages API rejects invalid optional tokens and protects inventory-unit details', async () => {
   const db = new MemoryD1();
@@ -96,7 +218,12 @@ test('Pages API rejects invalid optional tokens and protects inventory-unit deta
     priceInr: 50000,
     conditionGrade: 'A',
     conditionDescription: 'Test listing',
-    images: [],
+    images: [{
+      url: 'https://images.example.test/example.webp',
+      altText: 'Example image',
+      sortOrder: 0,
+      isPrimary: true,
+    }],
     units: [],
   }, login.token, authConfig);
   assert.equal(createResponse.status, 201);
@@ -120,8 +247,12 @@ test('Pages API rejects invalid optional tokens and protects inventory-unit deta
   assert.equal('stockTag' in publicCatalog.products[0].units[0], false);
 
   const publicDetail = await call(db, `/api/products/${created.id}`);
-  const publicProduct = await publicDetail.json() as { units: Array<Record<string, unknown>> };
+  const publicProduct = await publicDetail.json() as {
+    units: Array<Record<string, unknown>>;
+    images: Array<{ isPrimary: boolean }>;
+  };
   assert.deepEqual(publicProduct.units[0], { status: 'available', salePriceInr: 50000 });
+  assert.equal(publicProduct.images[0].isPrimary, true);
 
   const publicInventory = await call(db, `/api/products/${created.id}/inventory`);
   assert.equal(publicInventory.status, 401);
@@ -141,40 +272,80 @@ test('Pages API rejects invalid optional tokens and protects inventory-unit deta
   assert.ok(staffUnits[0]?.stockTag);
 });
 
-test('Cloudflare image uploads fail closed for unauthorized and unprocessable files', async () => {
+test('Cloudflare image uploads validate files, use hosted Images, and allow admin deletion', async () => {
   const db = new MemoryD1();
   const loginResponse = await call(db, '/api/auth/login', 'POST', {
     email: authConfig.MBPC_ADMIN_EMAIL,
     password: authConfig.MBPC_ADMIN_PASSWORD,
   }, undefined, authConfig);
   const login = await loginResponse.json() as { token: string };
-  let storedObjects = 0;
+  const images = makeImagesBinding();
   const r2 = {
     get: async () => null,
-    put: async () => { storedObjects += 1; },
     delete: async () => undefined,
   };
   const unauthenticated = await onRequest({
     request: makeUploadRequest(undefined, new Uint8Array(), 'image/png', 'image.png'),
-    env: { DB: db, R2: r2, ...authConfig },
+    env: { DB: db, R2: r2, IMAGES: images.binding, ...authConfig },
   });
   assert.equal(unauthenticated.status, 401);
 
+  const validPng = Uint8Array.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+    0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89,
+    0x00, 0x00, 0x00, 0x0b, 0x49, 0x44, 0x41, 0x54,
+    0x08, 0xd7, 0x63, 0x60, 0x60, 0x60, 0xf8, 0x0f,
+    0x00, 0x01, 0x04, 0x01, 0x00, 0x5c, 0x72, 0xa8, 0x66,
+    0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+  ]);
+  const success = await onRequest({
+    request: makeUploadRequest(login.token, validPng, 'image/png', 'product.png'),
+    env: { DB: db, R2: r2, IMAGES: images.binding, ...authConfig },
+  });
+  assert.equal(success.status, 201);
+  assert.deepEqual(await success.json(), {
+    id: images.imageId,
+    url: `https://imagedelivery.net/account/${images.imageId}/public`,
+    filename: images.imageId,
+    size: validPng.byteLength,
+  });
+  assert.equal(images.uploaded.length, 1);
+  assert.match(images.uploaded[0].options.filename, /^mybudgetpc-[0-9a-f-]+\.png$/);
+  assert.deepEqual(images.uploaded[0].options.metadata, { source: 'mybudgetpc' });
+  assert.equal(images.uploaded[0].options.requireSignedURLs, false);
+
+  const health = await onRequest({
+    request: makeRequest('/api/health'),
+    env: { DB: db, IMAGES: images.binding },
+  });
+  assert.equal(health.status, 200);
+  assert.equal((await health.json() as { imageStorage: string }).imageStorage, 'Cloudflare Images binding configured');
+
   const files = [
-    { bytes: new TextEncoder().encode('<script>alert(1)</script>'), type: 'image/png', name: 'spoofed.png' },
-    { bytes: new Uint8Array(5 * 1024 * 1024 + 1), type: 'image/jpeg', name: 'oversized.jpg' },
-    { bytes: new Uint8Array([0xff, 0xd8, 0xff, 0x00]), type: 'image/jpeg', name: 'corrupt.jpg' },
-    { bytes: new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"></svg>'), type: 'image/svg+xml', name: 'active.svg' },
+    { bytes: new TextEncoder().encode('<script>alert(1)</script>'), type: 'image/png', name: 'spoofed.png', status: 415 },
+    { bytes: new Uint8Array(5 * 1024 * 1024 + 1), type: 'image/jpeg', name: 'oversized.jpg', status: 413 },
+    { bytes: new Uint8Array([0xff, 0xd8, 0xff, 0x00]), type: 'image/jpeg', name: 'corrupt.jpg', status: 503 },
+    { bytes: new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"></svg>'), type: 'image/svg+xml', name: 'active.svg', status: 415 },
+    { bytes: validPng, type: 'image/jpeg', name: 'mismatched.jpg', status: 415 },
   ];
 
   for (const file of files) {
     const response = await onRequest({
       request: makeUploadRequest(login.token, file.bytes, file.type, file.name),
-      env: { DB: db, R2: r2, ...authConfig },
+      env: { DB: db, R2: r2, IMAGES: images.binding, ...authConfig },
     });
-    assert.equal(response.status, 503);
+    assert.equal(response.status, file.status, `${file.name} should be rejected`);
   }
-  assert.equal(storedObjects, 0);
+  assert.equal(images.uploaded.length, 1);
+
+  const deletion = await onRequest({
+    request: makeRequest(`/api/uploads/${images.imageId}`, 'DELETE', undefined, login.token),
+    env: { DB: db, R2: r2, IMAGES: images.binding, ...authConfig },
+  });
+  assert.equal(deletion.status, 200);
+  assert.deepEqual(images.deleted, [images.imageId]);
 });
 
 test('Pages API preserves inventory units on product updates and filters any available unit', async () => {
@@ -288,6 +459,94 @@ test('Pages API starts with an empty My Budget PC catalogue', async () => {
   assert.deepEqual(catalog.products, []);
 });
 
+test('D1 migration preserves legacy products, inventory, customer, reservation, and sale data', () => {
+  const database = new DatabaseSync(':memory:');
+  const legacyState = {
+    products: [{
+      id: 'legacy-product',
+      category: 'Laptops',
+      brand: 'Legacy brand',
+      model: 'Legacy model',
+      storage: '512GB SSD',
+      colour: 'Black',
+      colorHex: '#000000',
+      conditionGrade: 'A',
+      conditionDescription: 'Legacy listing',
+      priceInr: 50000,
+      billAvailable: true,
+      priceDrop: false,
+      featured: true,
+      stockTag: 'LEGACY-PRODUCT',
+      inBox: { chargerIncluded: true },
+      keyFeatures: ['Test feature'],
+      images: [{ url: 'https://images.example.test/device.webp', altText: 'Device', sortOrder: 0, isPrimary: true }],
+      units: [
+        { id: 'legacy-unit-sold', productId: 'legacy-product', stockTag: 'LEGACY-1', status: 'sold', salePriceInr: 45000 },
+        { id: 'legacy-unit-reserved', productId: 'legacy-product', stockTag: 'LEGACY-2', status: 'reserved', salePriceInr: 50000 },
+      ],
+      dateAdded: '2025-01-01',
+      createdAt: '2025-01-01T00:00:00.000Z',
+      updatedAt: '2025-01-02T00:00:00.000Z',
+    }],
+    reservations: [{
+      id: 'legacy-reservation',
+      inventoryUnitId: 'legacy-unit-reserved',
+      customerId: 'legacy-customer',
+      customerName: 'Legacy customer',
+      customerPhone: '9876543210',
+      status: 'active',
+      expiresAt: '2025-01-03T00:00:00.000Z',
+      createdAt: '2025-01-02T00:00:00.000Z',
+    }],
+    sales: [{
+      id: 'legacy-sale',
+      inventoryUnitId: 'legacy-unit-sold',
+      customerName: 'Sale customer',
+      customerPhone: '9876500000',
+      sellerName: 'Legacy seller',
+      salePriceInr: 45000,
+      discountInr: 5000,
+      soldAt: '2025-01-02T00:00:00.000Z',
+    }],
+    customers: [{
+      id: 'legacy-customer',
+      name: 'Legacy customer',
+      phone: '9876543210',
+      email: null,
+      notes: '',
+      createdAt: '2025-01-02T00:00:00.000Z',
+    }],
+  };
+  database.exec(`
+    CREATE TABLE my_budget_pc_state (
+      id INTEGER PRIMARY KEY,
+      revision INTEGER NOT NULL DEFAULT 0,
+      value TEXT NOT NULL,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
+  database.prepare('INSERT INTO my_budget_pc_state (id, revision, value) VALUES (1, 0, ?)').run(JSON.stringify(legacyState));
+
+  database.exec(readFileSync(
+    new URL('../db/d1-migrations/0001_normalized_storage.sql', import.meta.url),
+    'utf8',
+  ));
+
+  assert.equal(database.prepare('SELECT COUNT(*) AS count FROM products').get()?.count, 1);
+  assert.equal(database.prepare('SELECT COUNT(*) AS count FROM product_images').get()?.count, 1);
+  assert.equal(database.prepare('SELECT COUNT(*) AS count FROM inventory_units').get()?.count, 2);
+  assert.equal(database.prepare('SELECT COUNT(*) AS count FROM reservations').get()?.count, 1);
+  assert.equal(database.prepare('SELECT COUNT(*) AS count FROM sales').get()?.count, 1);
+  assert.equal(database.prepare('SELECT COUNT(*) AS count FROM customers').get()?.count, 2);
+  assert.equal(database.prepare("SELECT status FROM inventory_units WHERE id = 'legacy-unit-reserved'").get()?.status, 'reserved');
+  assert.equal(database.prepare("SELECT seller_name FROM sales WHERE id = 'legacy-sale'").get()?.seller_name, 'Legacy seller');
+  assert.deepEqual(
+    JSON.parse(String(database.prepare('SELECT value FROM my_budget_pc_state WHERE id = 1').get()?.value)),
+    legacyState,
+  );
+  database.close();
+});
+
 test('Pages API does not expose default or Cortek demo staff credentials', async () => {
   const db = new MemoryD1();
   const noConfiguration = await call(db, '/api/auth/login', 'POST', {
@@ -376,7 +635,7 @@ test('Pages API preserves inventory reservation and sale workflows', async () =>
     images: [],
     units: [],
   }, login.token, authConfig);
-  const product = await createResponse.json() as { units: Array<{ id: string }> };
+  const product = await createResponse.json() as { id: string; units: Array<{ id: string }> };
   const inventoryUnitId = product.units[0]?.id;
   assert.ok(inventoryUnitId);
 
@@ -416,6 +675,120 @@ test('Pages API preserves inventory reservation and sale workflows', async () =>
     salePriceInr: 95000,
   }, login.token, authConfig);
   assert.equal(duplicateSale.status, 409);
+
+  const adminLoginResponse = await call(db, '/api/auth/login', 'POST', {
+    email: authConfig.MBPC_ADMIN_EMAIL,
+    password: authConfig.MBPC_ADMIN_PASSWORD,
+  }, undefined, authConfig);
+  const adminLogin = await adminLoginResponse.json() as { token: string };
+  const restoreResponse = await call(db, `/api/inventory/${inventoryUnitId}/status`, 'PATCH', {
+    status: 'available',
+  }, adminLogin.token, authConfig);
+  assert.equal(restoreResponse.status, 200);
+  const inventory = await call(db, `/api/inventory?productId=${product.id}`, 'GET', undefined, adminLogin.token, authConfig);
+  const restoredUnits = await inventory.json() as Array<{ status: string; salePriceInr: number }>;
+  assert.equal(restoredUnits[0].status, 'available');
+  assert.equal(restoredUnits[0].salePriceInr, 100000);
+  const activeSales = await call(db, '/api/sales', 'GET', undefined, login.token, authConfig);
+  assert.deepEqual(await activeSales.json(), []);
+  const reservations = await call(db, '/api/reservations', 'GET', undefined, login.token, authConfig);
+  assert.equal((await reservations.json() as Array<{ status: string }>)[0].status, 'cancelled');
+  const retainedSale = await db.prepare('SELECT voided_at FROM sales WHERE inventory_unit_id = ?')
+    .bind(inventoryUnitId).first<{ voided_at: string }>();
+  assert.ok(retainedSale?.voided_at);
+});
+
+test('D1 reservation batches allow only one concurrent reservation per inventory unit', async () => {
+  const db = new MemoryD1();
+  const loginResponse = await call(db, '/api/auth/login', 'POST', {
+    email: authConfig.MBPC_SALES_EMAIL,
+    password: authConfig.MBPC_SALES_PASSWORD,
+  }, undefined, authConfig);
+  const login = await loginResponse.json() as { token: string };
+  const productResponse = await call(db, '/api/products', 'POST', {
+    brand: 'Example',
+    model: 'Reservation concurrency unit',
+    priceInr: 40000,
+  }, login.token, authConfig);
+  const product = await productResponse.json() as { units: Array<{ id: string }> };
+  const inventoryUnitId = product.units[0].id;
+
+  const responses = await Promise.all([
+    call(db, '/api/reservations', 'POST', {
+      inventoryUnitId,
+      customerName: 'First customer',
+      customerPhone: '9876543210',
+    }, login.token, authConfig),
+    call(db, '/api/reservations', 'POST', {
+      inventoryUnitId,
+      customerName: 'Second customer',
+      customerPhone: '9876501234',
+    }, login.token, authConfig),
+  ]);
+  assert.deepEqual(responses.map(response => response.status).sort(), [201, 409]);
+  const reservations = await call(db, '/api/reservations', 'GET', undefined, login.token, authConfig);
+  assert.equal((await reservations.json() as unknown[]).length, 1);
+
+  const adminLoginResponse = await call(db, '/api/auth/login', 'POST', {
+    email: authConfig.MBPC_ADMIN_EMAIL,
+    password: authConfig.MBPC_ADMIN_PASSWORD,
+  }, undefined, authConfig);
+  const adminLogin = await adminLoginResponse.json() as { token: string };
+  const bypassReservation = await call(db, `/api/inventory/${inventoryUnitId}/status`, 'PATCH', {
+    status: 'available',
+  }, adminLogin.token, authConfig);
+  assert.equal(bypassReservation.status, 400);
+  const stillActiveResponse = await call(db, '/api/reservations', 'GET', undefined, login.token, authConfig);
+  assert.equal((await stillActiveResponse.json() as Array<{ status: string }>)[0].status, 'active');
+});
+
+test('D1 inspections persist staff details and expose only a safe public summary', async () => {
+  const db = new MemoryD1();
+  const adminLoginResponse = await call(db, '/api/auth/login', 'POST', {
+    email: authConfig.MBPC_ADMIN_EMAIL,
+    password: authConfig.MBPC_ADMIN_PASSWORD,
+  }, undefined, authConfig);
+  const adminLogin = await adminLoginResponse.json() as { token: string };
+  const productResponse = await call(db, '/api/products', 'POST', {
+    brand: 'Example',
+    model: 'Inspection test unit',
+    priceInr: 10000,
+  }, adminLogin.token, authConfig);
+  const product = await productResponse.json() as { units: Array<{ id: string }> };
+  const inventoryUnitId = product.units[0].id;
+
+  const inspectionResponse = await call(db, '/api/inspections', 'POST', {
+    inventoryUnitId,
+    displayOk: true,
+    touchOk: true,
+    batteryOk: true,
+    camerasOk: true,
+    speakersOk: true,
+    microphoneOk: true,
+    chargingOk: true,
+    biometricOk: true,
+    sensorsOk: true,
+    buttonsOk: true,
+    networkOk: true,
+    wifiOk: true,
+    bluetoothOk: true,
+    physicalCondition: 'No visible damage',
+    technicianNotes: 'Internal staff note',
+  }, adminLogin.token, authConfig);
+  assert.equal(inspectionResponse.status, 201);
+  const inspection = await inspectionResponse.json() as { id: string; overallPass: boolean };
+  assert.equal(inspection.overallPass, true);
+
+  const staffInspectionsResponse = await call(db, `/api/inspections?unitId=${inventoryUnitId}`, 'GET', undefined, adminLogin.token, authConfig);
+  const staffInspections = await staffInspectionsResponse.json() as Array<{ technicianNotes: string; overallPass: boolean }>;
+  assert.equal(staffInspections[0].technicianNotes, 'Internal staff note');
+  assert.equal(staffInspections[0].overallPass, true);
+
+  const publicResponse = await call(db, `/api/inspections/${inventoryUnitId}/public`);
+  const publicSummary = await publicResponse.json() as Record<string, unknown>;
+  assert.equal(publicSummary.overallPass, true);
+  assert.equal('technicianNotes' in publicSummary, false);
+  assert.equal('inspectorName' in publicSummary, false);
 });
 
 test('Pages API reports when its independent D1 binding is missing', async () => {
@@ -458,10 +831,17 @@ test('Pages API returns valid JSON and pagination metadata across pages', async 
       priceInr: 30000 + index * 5000,
       conditionGrade: 'A',
       conditionDescription: `Unit ${index}`,
+      featured: index === 1,
       images: [],
       units: [],
     }, login.token, authConfig);
   }
+
+  const unfeaturedResponse = await call(db, '/api/products?featured=false');
+  const unfeatured = await unfeaturedResponse.json() as { total: number };
+  assert.equal(unfeatured.total, 2);
+  const invalidFeatured = await call(db, '/api/products?featured=maybe');
+  assert.equal(invalidFeatured.status, 400);
 
   const page1Response = await call(db, '/api/products?page=1&limit=2');
   assert.equal(page1Response.status, 200);
@@ -518,9 +898,9 @@ test('Pages API health verifies connectivity through a configured D1 binding', a
   });
 });
 
-test('Pages API reports missing D1 tables without exposing database errors', async () => {
+test('Pages API reports missing normalized D1 tables without exposing database errors', async () => {
   const privateError = 'D1_ERROR: no such table: my_budget_pc_state; secret=must-not-leak';
-  const db = new MemoryD1((query) => query.includes('my_budget_pc_state')
+  const db = new MemoryD1((query) => query.includes('FROM products')
     ? new Error(privateError)
     : undefined);
 
@@ -528,15 +908,14 @@ test('Pages API reports missing D1 tables without exposing database errors', asy
   const body = await response.json() as { error: string };
 
   assert.equal(response.status, 503);
-  assert.match(body.error, /schema is not initialized/);
-  assert.match(body.error, /my_budget_pc_state/);
+  assert.match(body.error, /normalized schema is not initialized/);
   assert.equal(JSON.stringify(body).includes('must-not-leak'), false);
   assert.equal(JSON.stringify(body).includes(privateError), false);
 });
 
 test('Pages API reports D1 SQL failures without exposing database errors', async () => {
   const privateError = 'D1_ERROR: SELECT failed; secret=must-not-leak';
-  const db = new MemoryD1((query) => query.includes('SELECT revision')
+  const db = new MemoryD1((query) => query.includes('FROM products')
     ? new Error(privateError)
     : undefined);
 

@@ -43,6 +43,14 @@ export function slugifyCategory(category: string): string {
 
 export function categoryFromSlug(slug: string): string {
   const knownCategories: Record<string, string> = {
+    'business-laptops': 'Business Laptops',
+    'premium-business-laptops': 'Premium Business Laptops',
+    'convertible-touchscreen': 'Convertible & Touchscreen',
+    'convertible-and-touchscreen': 'Convertible & Touchscreen',
+    workstations: 'Workstations',
+    macbooks: 'MacBooks',
+    tablets: 'Tablets',
+    laptops: 'Business Laptops',
     'desktop-computers': 'Desktop Computers',
     'custom-pc-builds': 'Custom PC Builds',
     'graphics-cards': 'Graphics Cards',

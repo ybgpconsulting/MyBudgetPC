@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 450" fill="none">
+  <defs>
+    <linearGradient id="prec-bg" x1="0" y1="0" x2="600" y2="450" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="100%" stop-color="#e2e8f0"/>
+    </linearGradient>
+    <linearGradient id="prec-metal" x1="100" y1="50" x2="500" y2="350" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#334155"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+    <linearGradient id="prec-screen" x1="120" y1="70" x2="480" y2="280" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#050505"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+  </defs>
+  <rect width="600" height="450" rx="20" fill="url(#prec-bg)"/>
+  <ellipse cx="300" cy="370" rx="225" ry="17" fill="#000" opacity="0.1"/>
+  <rect x="105" y="52" width="390" height="248" rx="10" fill="url(#prec-metal)" stroke="#475569" stroke-width="1.5"/>
+  <rect x="117" y="64" width="366" height="224" rx="4" fill="url(#prec-screen)"/>
+  <!-- Workstation Graphic -->
+  <path d="M117 210 Q 220 150 320 190 T 483 170 L 483 288 L 117 288 Z" fill="#76b900" opacity="0.3"/>
+  <!-- NVIDIA RTX Green accent -->
+  <rect x="445" y="270" width="30" height="12" rx="2" fill="#76b900"/>
+  <text x="460" y="279" font-family="system-ui, sans-serif" font-size="7" font-weight="900" fill="#000" text-anchor="middle">RTX</text>
+  <!-- Base -->
+  <path d="M65 300 L 535 300 L 518 358 L 82 358 Z" fill="url(#prec-metal)" stroke="#475569" stroke-width="1.2"/>
+  <rect x="130" y="306" width="340" height="27" rx="3" fill="#1e293b"/>
+  <rect x="245" y="337" width="110" height="17" rx="3" fill="#334155" stroke="#475569" stroke-width="1"/>
+  <text x="300" y="415" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="700" fill="#1e293b" text-anchor="middle" letter-spacing="1.5">DELL PRECISION • MOBILE WORKSTATION</text>
+</svg>

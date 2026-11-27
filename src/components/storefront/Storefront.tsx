@@ -16,12 +16,12 @@ import { buildCartEnquiryMessage, buildProductEnquiryMessage, createWhatsAppUrl 
 import { buildStorePath } from '../../utils/storeRoutes';
 
 const CATEGORY_TILES = [
-  { name: 'Laptops', icon: Laptop, hint: 'Portable computers' },
-  { name: 'Desktop Computers', icon: Monitor, hint: 'Complete desktop systems' },
-  { name: 'Custom PC Builds', icon: Cpu, hint: 'Configured to your needs' },
-  { name: 'Components', icon: HardDrive, hint: 'Parts for your next build' },
-  { name: 'Monitors', icon: Monitor, hint: 'Displays and accessories' },
-  { name: 'Accessories', icon: Mouse, hint: 'Keyboards, mice and more' },
+  { name: 'Business Laptops', icon: Laptop, hint: 'ThinkPad, Latitude & ProBook' },
+  { name: 'Premium Business Laptops', icon: Sparkles, hint: 'Latitude 7000 & EliteBook' },
+  { name: 'Convertible & Touchscreen', icon: Monitor, hint: '2-in-1, Touch & Surface Book' },
+  { name: 'Workstations', icon: Cpu, hint: 'Dell Precision & HP ZBook' },
+  { name: 'MacBooks', icon: Laptop, hint: 'Apple Silicon & Intel Pro / Air' },
+  { name: 'Tablets', icon: Monitor, hint: 'Apple iPad with Retina display' },
 ];
 
 const emptyCustomer = {
@@ -97,6 +97,8 @@ export const Storefront: React.FC = () => {
     phones, filters, setFilters, activeView, activeDetailId, setActiveView,
     loading, apiError, refreshPhones, isDemoCatalog,
   } = useInventory();
+  const isPreviewDemoBuild = import.meta.env.MODE === 'preview'
+    && import.meta.env.VITE_DEMO_CATALOG === 'true';
   const publicStoreLocation = [
     SITE_CONFIG.location.addressLine1,
     SITE_CONFIG.location.area,
@@ -401,9 +403,11 @@ export const Storefront: React.FC = () => {
     <>
       <section className="mbpc-page-heading">
         <div>
-          <p className="mbpc-eyebrow">MY BUDGET PC CATALOGUE</p>
-          <h1>Find the right fit for your setup.</h1>
-          <p>Browse current listings. Product availability and final pricing are confirmed by the store.</p>
+          <p className="mbpc-eyebrow">{isDemoCatalog ? 'DEMO CATALOGUE' : 'MY BUDGET PC CATALOGUE'}</p>
+          <h1>{isDemoCatalog ? 'Explore the sample products.' : 'Find the right fit for your setup.'}</h1>
+          <p>{isDemoCatalog
+            ? 'There are 12 genuine manufacturer models per category. Exact configurations, condition, prices and quantities are illustrative, not real stock or offers.'
+            : 'Browse current listings. Product availability and final pricing are confirmed by the store.'}</p>
         </div>
         <button type="button" className="mbpc-button mbpc-button-secondary mbpc-mobile-filter-trigger" onClick={() => setFilterOpen(true)}>
           <SlidersHorizontal size={17} aria-hidden="true" /> Filters
@@ -496,9 +500,12 @@ export const Storefront: React.FC = () => {
     const details = [
       ['SKU / model', selectedProduct.stockTag || selectedProduct.id],
       ['Category', selectedProduct.category || 'Computer equipment'],
-      ['Configuration', getProductVariant(selectedProduct)],
-      ['Display', selectedProduct.screenSize],
+      ['Processor', selectedProduct.processor],
+      ['RAM memory', selectedProduct.ram],
+      ['Storage drive', selectedProduct.storage],
+      ['Display size', selectedProduct.screenSize],
       ['Condition grade', getConditionGradeLabel(selectedProduct.condition)],
+      ['Hardware testing', 'Multi-point certified & diagnostics passed'],
     ].filter((entry): entry is [string, string] => Boolean(entry[1]));
     return (
       <>
@@ -543,23 +550,23 @@ export const Storefront: React.FC = () => {
               'Cable included': selectedProduct.inBox.cableIncluded,
               'Warranty applicable': selectedProduct.inBox.warrantyApplicable,
             }).some(([, included]) => included) || isDemoCatalog) && (
-              <div className="mbpc-highlights">
-                <h2>Included with this listing</h2>
-                <ul>
-                  {Object.entries({
-                    'Charger included': selectedProduct.inBox.chargerIncluded,
-                    'Original box included': selectedProduct.inBox.originalBox,
-                    'Tax invoice provided': selectedProduct.inBox.taxInvoiceProvided,
-                    'Cable included': selectedProduct.inBox.cableIncluded,
-                    'Warranty applicable': selectedProduct.inBox.warrantyApplicable,
-                  }).filter(([, included]) => included).map(([label]) => (
-                    <li key={label}><Check size={15} aria-hidden="true" />{label}</li>
-                  ))}
-                  {isDemoCatalog && !Object.values(selectedProduct.inBox).some(Boolean)
-                    && <li>No included items are specified in this sample.</li>}
-                </ul>
-              </div>
-            )}
+                <div className="mbpc-highlights">
+                  <h2>Included with this listing</h2>
+                  <ul>
+                    {Object.entries({
+                      'Charger included': selectedProduct.inBox.chargerIncluded,
+                      'Original box included': selectedProduct.inBox.originalBox,
+                      'Tax invoice provided': selectedProduct.inBox.taxInvoiceProvided,
+                      'Cable included': selectedProduct.inBox.cableIncluded,
+                      'Warranty applicable': selectedProduct.inBox.warrantyApplicable,
+                    }).filter(([, included]) => included).map(([label]) => (
+                      <li key={label}><Check size={15} aria-hidden="true" />{label}</li>
+                    ))}
+                    {isDemoCatalog && !Object.values(selectedProduct.inBox).some(Boolean)
+                      && <li>No included items are specified in this sample.</li>}
+                  </ul>
+                </div>
+              )}
             <div className="mbpc-detail-actions">
               <button type="button" className="mbpc-button mbpc-button-primary" disabled={isDemoCatalog || stock < 1} onClick={() => addToCart(selectedProduct)}>
                 <ShoppingBag size={17} aria-hidden="true" /> {isDemoCatalog ? 'Demo only' : 'Add to enquiry cart'}
@@ -568,7 +575,7 @@ export const Storefront: React.FC = () => {
                 ? <a className="mbpc-button mbpc-button-secondary" href={whatsappUrl} target="_blank" rel="noopener noreferrer">Enquire on WhatsApp</a>
                 : <p className="mbpc-contact-missing">{isDemoCatalog ? 'Demo products cannot be enquired about.' : 'WhatsApp enquiries are unavailable until the store contact number is configured.'}</p>}
             </div>
-            <p className="mbpc-disclaimer"><ShieldCheck size={16} aria-hidden="true" />{isDemoCatalog ? 'All sample names, descriptions, specifications, prices and quantities are fictional and not for sale.' : 'Availability and final pricing are confirmed by the store before purchase.'}</p>
+            <p className="mbpc-disclaimer"><ShieldCheck size={16} aria-hidden="true" />{isDemoCatalog ? 'Manufacturer model names and published product-family details are genuine. Configurations, condition, prices and quantities are illustrative; nothing is for sale.' : 'Availability and final pricing are confirmed by the store before purchase.'}</p>
           </div>
         </section>
         {!isDemoCatalog && <div className="mbpc-mobile-purchase-bar">
@@ -626,7 +633,7 @@ export const Storefront: React.FC = () => {
         <section className="mbpc-empty-state mbpc-demo-notice" role="status">
           <PackageCheck size={36} aria-hidden="true" />
           <h2>Demo catalogue is read-only</h2>
-          <p>These example products, prices and quantities are fictional. Cart and WhatsApp enquiries are disabled in demo mode.</p>
+          <p>Manufacturer models are genuine; displayed configurations, condition, prices and quantities are illustrative. Cart and WhatsApp enquiries are disabled in demo mode.</p>
           <button type="button" className="mbpc-button mbpc-button-primary" onClick={() => navigateCatalog()}>Browse demo products</button>
         </section>
       ) : cart.length === 0 ? (
@@ -686,11 +693,11 @@ export const Storefront: React.FC = () => {
       <a className="mbpc-skip-link" href="#main-content">Skip to content</a>
       <div className="mbpc-topbar">
         <div className="mbpc-topbar-inner">
-          <span>✦ Refurbished computers & components</span>
+          <span>{isDemoCatalog ? 'Genuine manufacturer model examples' : '✦ Refurbished computers & components'}</span>
           <span className="mbpc-topbar-sep">•</span>
-          <span>Direct WhatsApp enquiries</span>
+          <span>{isDemoCatalog ? 'No live inventory or enquiries' : 'Direct WhatsApp enquiries'}</span>
           <span className="mbpc-topbar-sep">•</span>
-          <span>No online payment required</span>
+          <span>{isDemoCatalog ? 'Preview only · nothing for sale' : 'No online payment required'}</span>
         </div>
       </div>
       <header ref={headerRef} className={`mbpc-header${headerHidden ? ' is-scroll-hidden' : ''}`}>
@@ -698,10 +705,11 @@ export const Storefront: React.FC = () => {
           <Logo onClick={navigateHome} />
           <nav className="mbpc-desktop-nav" aria-label="Main navigation">
             <a href="/" className={activeView === 'home' ? 'is-active' : ''} aria-current={activeView === 'home' ? 'page' : undefined} onClick={(event) => navigateFromLink(event, 'home')}>Home</a>
-            <a href="/shop" className={isCatalog && filters.category === 'All' ? 'is-active' : ''} aria-current={isCatalog && filters.category === 'All' ? 'page' : undefined} onClick={(event) => navigateFromLink(event, 'stock')}>Shop all</a>
-            <a href={buildStorePath('stock', undefined, 'Laptops')} className={isCatalog && filters.category === 'Laptops' ? 'is-active' : ''} aria-current={isCatalog && filters.category === 'Laptops' ? 'page' : undefined} onClick={(event) => navigateFromLink(event, 'stock', undefined, 'Laptops')}>Laptops</a>
-            <a href={buildStorePath('stock', undefined, 'Desktop Computers')} className={isCatalog && filters.category === 'Desktop Computers' ? 'is-active' : ''} aria-current={isCatalog && filters.category === 'Desktop Computers' ? 'page' : undefined} onClick={(event) => navigateFromLink(event, 'stock', undefined, 'Desktop Computers')}>Desktops</a>
-            <a href={buildStorePath('stock', undefined, 'Components')} className={isCatalog && filters.category === 'Components' ? 'is-active' : ''} aria-current={isCatalog && filters.category === 'Components' ? 'page' : undefined} onClick={(event) => navigateFromLink(event, 'stock', undefined, 'Components')}>Components</a>
+            <a href="/shop" className={isCatalog && filters.category === 'All' ? 'is-active' : ''} aria-current={isCatalog && filters.category === 'All' ? 'page' : undefined} onClick={(event) => navigateFromLink(event, 'stock')}>All models</a>
+            <a href={buildStorePath('stock', undefined, 'Business Laptops')} className={isCatalog && filters.category === 'Business Laptops' ? 'is-active' : ''} aria-current={isCatalog && filters.category === 'Business Laptops' ? 'page' : undefined} onClick={(event) => navigateFromLink(event, 'stock', undefined, 'Business Laptops')}>Business Laptops</a>
+            <a href={buildStorePath('stock', undefined, 'Workstations')} className={isCatalog && filters.category === 'Workstations' ? 'is-active' : ''} aria-current={isCatalog && filters.category === 'Workstations' ? 'page' : undefined} onClick={(event) => navigateFromLink(event, 'stock', undefined, 'Workstations')}>Workstations</a>
+            <a href={buildStorePath('stock', undefined, 'MacBooks')} className={isCatalog && filters.category === 'MacBooks' ? 'is-active' : ''} aria-current={isCatalog && filters.category === 'MacBooks' ? 'page' : undefined} onClick={(event) => navigateFromLink(event, 'stock', undefined, 'MacBooks')}>MacBooks</a>
+            <a href={buildStorePath('stock', undefined, 'Convertible & Touchscreen')} className={isCatalog && filters.category === 'Convertible & Touchscreen' ? 'is-active' : ''} aria-current={isCatalog && filters.category === 'Convertible & Touchscreen' ? 'page' : undefined} onClick={(event) => navigateFromLink(event, 'stock', undefined, 'Convertible & Touchscreen')}>Touch & 2-in-1</a>
             <a href="/enquiry" className={isCheckout ? 'is-active' : ''} aria-current={isCheckout ? 'page' : undefined} onClick={(event) => navigateFromLink(event, 'checkout')}>Enquiry</a>
           </nav>
           <div className="mbpc-header-actions">
@@ -721,7 +729,7 @@ export const Storefront: React.FC = () => {
         {isDemoCatalog && (
           <aside className="mbpc-demo-banner" role="status">
             <strong>DEMO CATALOGUE</strong>
-            <span>Sample products, specifications, prices and quantities are fictional; images are representative. Nothing shown is real stock or for sale.</span>
+            <span>Manufacturer model names and published product-family details are genuine; configurations, condition, prices, quantities and representative images are illustrative. Nothing shown is real stock or for sale.</span>
           </aside>
         )}
         {isCheckout ? renderCheckout() : isDetail ? renderProductDetail() : isCatalog ? renderCatalog() : (
@@ -730,20 +738,34 @@ export const Storefront: React.FC = () => {
               <div className="mbpc-hero-copy">
                 <span className="mbpc-hero-kicker">
                   <Sparkles size={13} aria-hidden="true" />
-                  <span>Refurbished computers & components</span>
+                  <span>{isDemoCatalog ? 'Manufacturer model preview' : 'Refurbished computers & components'}</span>
                 </span>
-                <h1>Refurbished tech.<br /><span>Engineered for performance.</span></h1>
-                <p>Browse rigorously inspected laptops, desktops, components and peripherals. Compare transparent condition grades and verified specs, then enquire directly with our store team on WhatsApp.</p>
+                <h1>{isDemoCatalog
+                  ? <>Real models.<br /><span>Not real stock or offers.</span></>
+                  : <>Refurbished tech.<br /><span>Engineered for performance.</span></>}</h1>
+                <p>{isDemoCatalog
+                  ? 'Explore 72 genuine manufacturer models across six categories. Product-family specifications may vary by exact SKU; configurations, condition, estimates and quantities are illustrative, not inventory.'
+                  : 'Browse rigorously inspected laptops, desktops, components and peripherals. Compare transparent condition grades and verified specs, then enquire directly with our store team on WhatsApp.'}</p>
                 <div className="mbpc-hero-actions">
                   <button type="button" className="mbpc-button mbpc-button-light" onClick={() => navigateCatalog()}>
-                    Explore the catalogue <ArrowRight size={17} />
+                    {isDemoCatalog ? 'Browse demo products' : 'Explore the catalogue'} <ArrowRight size={17} />
                   </button>
-                  <span className="mbpc-hero-guarantee"><ShieldCheck size={16} /> No online payment required</span>
+                  <span className="mbpc-hero-guarantee"><ShieldCheck size={16} /> {isDemoCatalog ? 'Read-only preview' : 'No online payment required'}</span>
                 </div>
                 <div className="mbpc-hero-trust-pills">
-                  <span><BadgeCheck size={13} /> 40-Point Diagnostics</span>
-                  <span><Zap size={13} /> Verified Thermals & Battery</span>
-                  <span><Check size={13} /> Honest Grading</span>
+                  {isDemoCatalog ? (
+                    <>
+                      <span><BadgeCheck size={13} /> Real model references</span>
+                      <span><Zap size={13} /> No live inventory</span>
+                      <span><Check size={13} /> Not for sale</span>
+                    </>
+                  ) : (
+                    <>
+                      <span><BadgeCheck size={13} /> 40-Point Diagnostics</span>
+                      <span><Zap size={13} /> Verified Thermals & Battery</span>
+                      <span><Check size={13} /> Honest Grading</span>
+                    </>
+                  )}
                 </div>
               </div>
               <div className="mbpc-hero-art" aria-label="Laptop computer on a desk">
@@ -751,27 +773,29 @@ export const Storefront: React.FC = () => {
                 <div className="mbpc-hero-floating-badge">
                   <span className="mbpc-pulse-dot" />
                   <div>
-                    <strong>Verified Hardware</strong>
-                    <small>Tested & ready for dispatch</small>
+                    <strong>{isDemoCatalog ? 'Representative artwork' : 'Verified Hardware'}</strong>
+                    <small>{isDemoCatalog ? 'Preview image only' : 'Tested & ready for dispatch'}</small>
                   </div>
                 </div>
                 <div className="mbpc-hero-art-caption"><span>MY BUDGET PC</span><strong>Build around what matters.</strong></div>
               </div>
-              <div className="mbpc-hero-footnote">Product information and pricing are confirmed directly with the store.</div>
+              <div className="mbpc-hero-footnote">{isDemoCatalog
+                ? 'Manufacturer model names are genuine; all listing and inventory details are illustrative.'
+                : 'Product information and pricing are confirmed directly with the store.'}</div>
             </section>
 
             <section className="mbpc-trust-row" aria-label="Shopping information">
               <div className="mbpc-trust-item">
                 <span className="mbpc-trust-icon"><ShieldCheck size={20} aria-hidden="true" /></span>
-                <div><strong>Know the condition</strong><small>Every listing includes an honest condition grade.</small></div>
+                <div><strong>{isDemoCatalog ? 'Real model references' : 'Know the condition'}</strong><small>{isDemoCatalog ? 'Configuration and condition details are illustrative.' : 'Every listing includes an honest condition grade.'}</small></div>
               </div>
               <div className="mbpc-trust-item">
                 <span className="mbpc-trust-icon"><PackageCheck size={20} aria-hidden="true" /></span>
-                <div><strong>Check current availability</strong><small>Confirm live stock and specs directly with the store.</small></div>
+                <div><strong>{isDemoCatalog ? 'No live inventory' : 'Check current availability'}</strong><small>{isDemoCatalog ? 'Sample quantities do not represent store stock.' : 'Confirm live stock and specs directly with the store.'}</small></div>
               </div>
               <div className="mbpc-trust-item">
                 <span className="mbpc-trust-icon"><Phone size={20} aria-hidden="true" /></span>
-                <div><strong>Enquire with confidence</strong><small>Get answers on WhatsApp before you decide.</small></div>
+                <div><strong>{isDemoCatalog ? 'Read-only preview' : 'Enquire with confidence'}</strong><small>{isDemoCatalog ? 'Orders and WhatsApp enquiries are disabled.' : 'Get answers on WhatsApp before you decide.'}</small></div>
               </div>
             </section>
 
@@ -793,7 +817,7 @@ export const Storefront: React.FC = () => {
 
             <section className="mbpc-section mbpc-featured">
               <div className="mbpc-section-heading">
-                <div><p className="mbpc-eyebrow">CURRENT LISTINGS</p><h2>Products to explore.</h2></div>
+                <div><p className="mbpc-eyebrow">{isDemoCatalog ? 'DEMO EXAMPLES' : 'CURRENT LISTINGS'}</p><h2>Products to explore.</h2></div>
                 {phones.length > 0 && <button type="button" className="mbpc-text-link" onClick={() => navigateCatalog()}>Browse all {phones.length} <ArrowRight size={16} /></button>}
               </div>
               {loading && phones.length === 0
@@ -805,8 +829,13 @@ export const Storefront: React.FC = () => {
 
             <section className="mbpc-service-strip">
               <div className="mbpc-service-mark"><PackageCheck size={23} /></div>
-              <div><h2>Need help choosing?</h2><p>Share what you need in your enquiry and the store can help confirm availability and pricing.</p></div>
-              <button type="button" className="mbpc-button mbpc-button-secondary" onClick={() => navigateCatalog()}>Start browsing <ArrowRight size={16} /></button>
+              <div>
+                <h2>{isDemoCatalog ? 'Preview the catalogue' : 'Need help choosing?'}</h2>
+                <p>{isDemoCatalog
+                  ? 'These manufacturer models demonstrate the product cards and category filters; no live inventory is displayed.'
+                  : 'Share what you need in your enquiry and the store can help confirm availability and pricing.'}</p>
+              </div>
+              <button type="button" className="mbpc-button mbpc-button-secondary" onClick={() => navigateCatalog()}>{isDemoCatalog ? 'Browse demo products' : 'Start browsing'} <ArrowRight size={16} /></button>
             </section>
           </>
         )}
@@ -815,7 +844,7 @@ export const Storefront: React.FC = () => {
       <footer className="mbpc-footer">
         <div className="mbpc-footer-main">
           <div><Logo onClick={navigateHome} /><p>{SITE_CONFIG.tagline}</p></div>
-          <div className="mbpc-footer-links"><strong>Explore</strong><button type="button" onClick={navigateHome}>Home</button><button type="button" onClick={() => navigateCatalog()}>All products</button><button type="button" onClick={() => setActiveView('login')}>Staff sign in</button></div>
+          <div className="mbpc-footer-links"><strong>Explore</strong><button type="button" onClick={navigateHome}>Home</button><button type="button" onClick={() => navigateCatalog()}>{isDemoCatalog ? 'Demo products' : 'All products'}</button>{!isPreviewDemoBuild && <button type="button" onClick={() => setActiveView('login')}>Staff sign in</button>}</div>
           <div className="mbpc-footer-contact">
             <strong>Contact & visit</strong>
             {SITE_CONFIG.callingNumber && (
@@ -833,7 +862,9 @@ export const Storefront: React.FC = () => {
               <span>Contact details will be published after the store confirms them.</span>
             )}
           </div>
-          <div className="mbpc-footer-note"><strong>Before you enquire</strong><p>Availability, delivery options, charges and final pricing are confirmed by the store. A WhatsApp message is not an order confirmation.</p></div>
+          <div className="mbpc-footer-note"><strong>{isDemoCatalog ? 'Demo only' : 'Before you enquire'}</strong><p>{isDemoCatalog
+            ? 'Model references are genuine, but these sample listings are not stock and cannot be purchased or enquired about.'
+            : 'Availability, delivery options, charges and final pricing are confirmed by the store. A WhatsApp message is not an order confirmation.'}</p></div>
         </div>
         <div className="mbpc-footer-bottom">
           <small className="mbpc-footer-legal">© {new Date().getFullYear()} {SITE_CONFIG.storeName}. All rights reserved.</small>
@@ -865,8 +896,8 @@ export const Storefront: React.FC = () => {
             {isDemoCatalog
               ? <div className="mbpc-drawer-empty"><PackageCheck size={30} /><p>Demo mode is read-only. Sample products cannot be added to an enquiry.</p></div>
               : cart.length > 0
-              ? <div className="mbpc-drawer-lines">{cart.map((line) => renderCartLine(line, true))}</div>
-              : <div className="mbpc-drawer-empty"><ShoppingBag size={30} /><p>Your cart is ready for its first product.</p><button type="button" className="mbpc-text-link" onClick={() => { setCartOpen(false); navigateCatalog(); }}>Explore products <ArrowRight size={15} /></button></div>}
+                ? <div className="mbpc-drawer-lines">{cart.map((line) => renderCartLine(line, true))}</div>
+                : <div className="mbpc-drawer-empty"><ShoppingBag size={30} /><p>Your cart is ready for its first product.</p><button type="button" className="mbpc-text-link" onClick={() => { setCartOpen(false); navigateCatalog(); }}>Explore products <ArrowRight size={15} /></button></div>}
             <div className="mbpc-drawer-bottom">
               {!isDemoCatalog && <div className="mbpc-subtotal"><span>Subtotal</span><strong>{subtotal === null ? 'Pending confirmation' : formatINR(subtotal)}</strong></div>}
               <p>{isDemoCatalog ? 'Switch off demo mode to use the live catalogue and enquiry flow.' : 'Final prices and availability are confirmed by the store.'}</p>

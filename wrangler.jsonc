@@ -1,6 +1,7 @@
 {
 	"$schema": "node_modules/wrangler/config-schema.json",
 	"name": "mybudgetpc",
+	"account_id": "2a9964028196d772cca0b223580b54ad",
 	"main": "worker.ts",
 	"compatibility_date": "2026-09-30",
 	"workers_dev": true,
@@ -8,7 +9,27 @@
 		{
 			"binding": "DB",
 			"database_name": "mybudgetpc",
-			"database_id": "1cfcf946-38d6-4f05-be53-7bf1e5abd61f"
+			"database_id": "6280f176-4462-4737-ba74-78e1ee92b891",
+			"migrations_dir": "db/d1-migrations"
+		}
+	],
+	"r2_buckets": [
+		{
+			"binding": "R2",
+			"bucket_name": "mybudgetpc-assets"
+		}
+	],
+	"images": {
+		"binding": "IMAGES"
+	},
+	"ratelimits": [
+		{
+			"name": "LOGIN_RATE_LIMITER",
+			"namespace_id": "7810642937",
+			"simple": {
+				"limit": 5,
+				"period": 60
+			}
 		}
 	],
 	"assets": {

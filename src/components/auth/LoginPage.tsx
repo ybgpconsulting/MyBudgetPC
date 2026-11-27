@@ -34,7 +34,7 @@ export const LoginPage: React.FC = () => {
 
         <form onSubmit={handleSubmit} className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 space-y-5 shadow-sm">
           {error && (
-            <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 font-semibold">
+            <div role="alert" className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 font-semibold">
               {error}
             </div>
           )}
@@ -43,6 +43,8 @@ export const LoginPage: React.FC = () => {
             <label className="text-xs font-bold text-slate-700">Email Address</label>
             <input
               type="email"
+              name="username"
+              autoComplete="username"
               required
               value={email}
               onChange={e => setEmail(e.target.value)}
@@ -56,6 +58,8 @@ export const LoginPage: React.FC = () => {
             <div className="relative">
               <input
                 type={showPassword ? 'text' : 'password'}
+                name="password"
+                autoComplete="current-password"
                 required
                 value={password}
                 onChange={e => setPassword(e.target.value)}
@@ -64,6 +68,8 @@ export const LoginPage: React.FC = () => {
               />
               <button
                 type="button"
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                aria-pressed={showPassword}
                 onClick={() => setShowPassword(!showPassword)}
                 className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600"
               >

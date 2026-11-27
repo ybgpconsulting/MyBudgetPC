@@ -180,10 +180,13 @@ export const InventoryProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if (authLoading) return;
     setLoading(true);
     setApiError(null);
-    const demoCatalogEnabled = import.meta.env.DEV
+    const previewDemoCatalogEnabled = import.meta.env.MODE === 'preview'
+      && import.meta.env.VITE_DEMO_CATALOG === 'true';
+    const localDemoCatalogEnabled = import.meta.env.DEV
       && import.meta.env.VITE_DEMO_CATALOG !== 'false'
       && !user
       && !api.getToken();
+    const demoCatalogEnabled = previewDemoCatalogEnabled || localDemoCatalogEnabled;
     if (demoCatalogEnabled) {
       const { DEMO_PRODUCTS } = await import('../data/demoProducts');
       setPhones(DEMO_PRODUCTS);

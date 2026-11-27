@@ -7,7 +7,7 @@ My Budget PC is a mobile-first refurbished computer, component, and peripherals 
 - React, TypeScript, and Vite storefront.
 - Express/PostgreSQL backend for local and self-hosted use.
 - Cloudflare Worker or Pages Function API with D1 state storage.
-- Express image uploads are decoded by Sharp and normalized to WebP. Cloudflare image uploads currently fail closed with HTTP 503 because a Worker-compatible image decoder/normalizer is not configured.
+- Express image uploads are decoded by Sharp and normalized to WebP. Cloudflare Worker uploads use the hosted Cloudflare Images binding; hosted storage requires the account's paid Images plan.
 
 The PostgreSQL and Cloudflare configurations are independent. Provision new My Budget PC resources; do not copy credentials, database IDs, R2 bucket names, or bindings from another business.
 
@@ -20,7 +20,7 @@ The PostgreSQL and Cloudflare configurations are independent. Provision new My B
 5. Start the API with `npm run server:dev`, then start Vite in another terminal with `npm run dev`.
 6. Open `/login` to sign in with the locally configured staff account. No demo credentials or authentication bypass are shipped.
 
-Local Vite development displays clearly labeled, read-only fictional sample products by default. These samples cannot be purchased, put into the enquiry cart, or sent to WhatsApp. They are loaded only in Vite development for unauthenticated users; set `VITE_DEMO_CATALOG=false` to use the live API while developing. Production builds do not include the demo catalogue.
+Local Vite development displays clearly labeled, read-only sample listings by default. The fixtures use genuine manufacturer model names and published product-family details; exact configurations, condition, prices, quantities, and representative images are illustrative, not real inventory. These listings cannot be purchased, put into the enquiry cart, or sent to WhatsApp. They are loaded only in Vite development for unauthenticated users; set `VITE_DEMO_CATALOG=false` to use the live API while developing. The workers.dev preview uses a separate `preview` build mode and serves 12 non-purchasable manufacturer-model examples per category. Custom PC entries are sample component combinations, not actual assembled products. Production builds do not include the demo catalogue, and production preflight rejects `VITE_DEMO_CATALOG=true`.
 
 ## Environment configuration
 
@@ -34,7 +34,7 @@ Copy `.env.example` and configure only values that have been verified:
 | `APP_ORIGIN` | Exact browser origin allowed by the Express API. |
 | `VITE_API_URL` | API origin used by Vite; leave empty when the API is served from the same origin. |
 | `DATABASE_URL` | PostgreSQL connection string for the independent My Budget PC database. |
-| `DATABASE_SSL` | Set to `true` for TLS with certificate verification; local PostgreSQL may use `false`. |
+| `DATABASE_SSL` | Remote PostgreSQL uses certificate-verified TLS by default. Set to `false` only for local loopback/socket connections; remote connections reject this opt-out. Set to `true` to require TLS locally as well. |
 | `JWT_SECRET` | Server-only random signing key, minimum 32 bytes. |
 | `ADMIN_BOOTSTRAP_EMAIL`, `SALES_BOOTSTRAP_EMAIL` | Staff identities used by the one-time seed/bootstrap command. |
 | `ADMIN_BOOTSTRAP_PASSWORD`, `SALES_BOOTSTRAP_PASSWORD` | Bootstrap passwords, each at least 12 characters. |
@@ -71,32 +71,33 @@ Bulk inventory imports accept `.xlsx` and `.csv` files up to 10 MB and 1,000 dat
 ### Image uploads
 
 - **Express:** staff-only upload accepts JPEG, PNG, WebP, or GIF based on file bytes, enforces a maximum 5 MiB input, decodes with Sharp, applies orientation, and stores normalized WebP under a server-generated name. SVG/HTML and undecodable files are rejected. Configure `UPLOAD_DIR` on persistent storage and back it up.
-- **Cloudflare:** `POST /api/uploads/image` is intentionally disabled with HTTP 503, even when R2 is bound. The current Worker has no supported safe decoder/re-encoder. R2 reads are limited to generated raster-image key patterns, use a fixed image content type and `nosniff`; admin-only deletion is retained. Verify any pre-existing objects before displaying them. Do not re-enable Worker uploads until a supported decode-and-normalize implementation and regression tests are in place.
+- **Cloudflare:** `POST /api/uploads/image` requires staff authentication, accepts JPEG, PNG, and WebP files up to 5 MiB, checks file signatures against the declared MIME type, and stores them through the `IMAGES` hosted-image binding. Cloudflare Images delivers the public image variant; no API token is stored in the Worker. Hosted storage requires the paid Images plan and incurs storage/delivery charges; see [Cloudflare Images pricing](https://developers.cloudflare.com/images/pricing/). Admin-only deletion accepts the returned image ID. Existing R2 image reads and legacy object deletion remain supported. The account plan has not been activated or verified as part of this code change.
 
 ## PostgreSQL setup and operations
 
-Use an independently provisioned PostgreSQL database and a private connection string. Set `DATABASE_SSL=true` for a remote database; certificate verification remains enabled. If a provider requires a custom CA certificate, provision that securely rather than disabling verification.
+Use an independently provisioned PostgreSQL database and a private PostgreSQL URI. Remote connections use certificate-verified TLS by default; `DATABASE_SSL=false` is rejected for non-local hosts. TLS-related URL overrides are removed so the explicit application policy cannot be weakened by `sslmode`, `ssl`, or compatibility query parameters. If a provider requires a custom CA certificate, provision its CA securely rather than disabling verification.
 
 Run `npm run db:migrate` to apply the numbered SQL migrations. The local `npm run db:seed` command creates or resets the configured bootstrap staff accounts; it does not provide production demo users. Production image storage must be persistent, access-controlled, and backed up.
 
 ## Cloudflare setup
 
-The active `npm run deploy` command publishes a Worker with Assets. `wrangler.jsonc` binds the verified My Budget PC D1 database `mybudgetpc` as `DB`; the state table has been initialized. A temporary workers.dev preview is deployed at `https://mybudgetpc.sjmybudget-info.workers.dev`. This is not a production launch: the catalogue is empty, the Worker has no staff secrets configured (staff login returns HTTP 503), no production origin is configured, and the single-row D1 model is not suitable for real customer or sales data. The separate `deploy:pages` script uses `wrangler.pages.jsonc` and is not the active deployment path. Wrangler is pinned in the lockfile and deployment requires Node.js 22 or newer.
+The active deployment path is a Worker with Assets. `wrangler.jsonc` pins the selected Cloudflare account and binds the `mybudgetpc` D1 database as `DB`, the `mybudgetpc-assets` R2 bucket as `R2`, and Cloudflare Images as `IMAGES`. The D1 schema is normalized and versioned under `db/d1-migrations`; the legacy JSON row is retained as a migration archive and is not read or dual-written by the new Worker. Do not roll back to the legacy Worker after normalized data has been written. The temporary workers.dev preview uses a dedicated Vite preview build to show genuine manufacturer-model references with illustrative, read-only listing details; they are static assets and are not written to D1 or used by production builds. This is not a production launch: the D1 catalogue and R2 bucket are empty, the Worker has no staff secrets configured (staff login returns HTTP 503), no production origin is configured, real inventory/prices/photos and public contact details remain unverified, and the paid Images storage plan has not been verified. The separate `deploy:pages` script uses `wrangler.pages.jsonc` and is not the active deployment path. Wrangler is pinned in the lockfile and deployment requires Node.js 22 or newer.
 
-The deployment commands run a local preflight first. Production deployment fails unless the selected config has the expected static output and API routing, a valid `DB` binding, a production HTTPS `VITE_SITE_URL`, and no demo-catalogue build flag. An explicitly temporary workers.dev preview can omit the canonical origin (and sitemap generation); it still requires a valid D1 binding and is not production approval. The preflight does not contact Cloudflare and cannot verify live secrets, the remote D1 schema, a custom-domain route, backups, or account selection.
+The deployment commands run a local preflight first. Production deployment fails unless the selected config has the expected static output and API routing, a valid `DB` binding, a production HTTPS `VITE_SITE_URL`, and no demo-catalogue build flag. An explicitly temporary workers.dev preview can omit the canonical origin (and sitemap generation); it still requires a valid D1 binding and is not production approval. `npm run deploy:preview` builds in `preview` mode using `.env.preview`; `npm run deploy` rebuilds in production mode without demo data. The preflight does not contact Cloudflare and cannot verify live secrets, the remote D1 schema, a custom-domain route, backups, or account selection.
 
-1. Before production, reconfirm the intended Cloudflare account and the `DB` binding in `wrangler.jsonc`; never bind an unrelated database or copy another business's ID.
-2. Verify the remote schema with `wrangler d1 execute mybudgetpc --remote --command "SELECT name FROM sqlite_master WHERE type='table';"`.
+1. Before deployment, confirm the account pinned in `wrangler.jsonc` and verify the `DB` and `R2` bindings; never bind unrelated resources or copy another business's IDs.
+2. Apply migrations locally with `npm run cloudflare:d1-migrate:local` and run the test suite. Review the migration and back up the remote D1 data before applying it with `npm run cloudflare:d1-migrate:remote`. Check the applied versions with Wrangler and verify non-sensitive table/count summaries. The migration preserves and backfills the legacy row; it does not delete that row.
 3. Configure `MBPC_AUTH_SECRET` (minimum 32 characters), `MBPC_ADMIN_EMAIL`, and `MBPC_ADMIN_PASSWORD` (minimum 12 characters) as Worker secrets using `npm run cloudflare:secrets` (or manual `wrangler secret put`). Sales access is enabled only when both `MBPC_SALES_EMAIL` and `MBPC_SALES_PASSWORD` (minimum 12 characters) are configured. Never put these values in `wrangler.jsonc` or a `VITE_` variable.
+   The Worker login endpoint also uses the `LOGIN_RATE_LIMITER` binding configured in `wrangler.jsonc` (5 requests per client IP per 60 seconds, per Cloudflare location). Verify its numeric `namespace_id` is unique within the account. This provider limit is approximate and location-local, not a strict global quota; the route fails closed with HTTP 503 if the binding or trusted client IP is unavailable. The alternative Pages config does not define this binding, so staff login remains unavailable on that deployment path until its environment provides a compatible limiter.
 4. Configure the intended Worker route/custom domain and set `VITE_SITE_URL` to that production HTTPS origin in the build environment.
-5. Run `npm run cloudflare:preflight`, then `npm run cloudflare:dry-run` to bundle and inspect Worker bindings without publishing. After verifying account, secrets, database schema, domain, and release approval, deploy intentionally with `npm run deploy`. `npm run deploy:preview` is for temporary workers.dev previews only.
-6. Bind an independent R2 bucket as `R2` only if the deployment needs to serve existing verified image objects. Worker uploads remain disabled.
+5. Run `npm run cloudflare:preflight`, then `npm run cloudflare:dry-run` to bundle and inspect a production configuration without publishing. For workers.dev previews, use `npm run cloudflare:preview-dry-run`. After verifying account, secrets, database schema, domain, inventory, and release approval, deploy intentionally with `npm run deploy`. `npm run deploy:preview` is for temporary workers.dev previews only.
+6. Confirm the Cloudflare Images paid storage plan is active before using the `IMAGES` binding for uploads; no subscription or billing setting was changed. Verify any existing R2 image objects before displaying them.
 
 Do not run `npm run deploy` as part of local verification. Use the dry run for local bundle checks, and confirm the selected production environment, bindings, secrets, access policies, backups, and public domain before publishing.
 
-### D1 storage limitation
+### D1 storage and migration notes
 
-The Cloudflare adapter keeps the catalogue, reservations, sales, and customer state in one JSON value in one D1 row. Each write reads and rewrites that whole value and uses a revision check; concurrent writes can return HTTP 409 and require a retry. The record is capped below D1's row limit (900 KiB), and this design has no relational constraints or per-record transaction model. This is not a production-ready data model for real inventory, customer records, reservations, or sales. Do not accept real business data until the D1 storage is replaced with a tested normalized model, or select the PostgreSQL backend. No production data migration is performed by this project.
+The Worker uses normalized `products`, `product_images`, `inventory_units`, `customers`, `reservations`, `sales`, `device_inspections`, and `audit_logs` tables. D1 batches keep inventory status transitions, reservations, sales, and their audit records atomic. Foreign keys, unique stock tags, one sale per unit, active-reservation uniqueness, and soft deletion preserve referential history. Migration `0001_normalized_storage.sql` copies the legacy JSON record into these tables and retains the old row unchanged. Apply and verify migrations before deploying code that uses the normalized schema. The old Worker cannot safely be restored after the new Worker has written normalized data, because there is no dual-write compatibility layer; use forward fixes and preserve D1 backups instead.
 
 ## Checks and deployment readiness
 
@@ -108,4 +109,4 @@ npm audit
 git diff --check
 ```
 
-Before accepting real inventory or customer data, the owner must verify public contact and location details, inventory/prices/photos, shipping and pickup policy, database and image-storage resources, backups and access policies, and the chosen production domain. Build success alone is not production approval.
+Before production, the owner must supply a verified HTTPS domain, real catalogue and inventory with prices and authorized product photos, shipping/pickup policy, final public contact and location details, configured staff secrets, database backups/access policy, and confirm the paid Cloudflare Images storage plan. The owner previously selected publishing the phone for calls and WhatsApp. The preview has no staff secrets; do not use it to enter live customer or sales data. Build and migration success alone are not production approval.

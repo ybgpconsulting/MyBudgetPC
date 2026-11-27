@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 450" fill="none">
+  <defs>
+    <linearGradient id="mbp-bg" x1="0" y1="0" x2="600" y2="450" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#f3f4f6"/>
+    </linearGradient>
+    <linearGradient id="mbp-spacegray" x1="100" y1="50" x2="500" y2="350" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4b5563"/>
+      <stop offset="100%" stop-color="#374151"/>
+    </linearGradient>
+    <linearGradient id="mbp-screen" x1="120" y1="70" x2="480" y2="280" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#000000"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+  </defs>
+  <rect width="600" height="450" rx="20" fill="url(#mbp-bg)"/>
+  <ellipse cx="300" cy="370" rx="225" ry="16" fill="#000" opacity="0.08"/>
+  <!-- Display Lid -->
+  <rect x="110" y="52" width="380" height="248" rx="14" fill="url(#mbp-spacegray)" stroke="#6b7280" stroke-width="1.2"/>
+  <rect x="120" y="62" width="360" height="228" rx="6" fill="url(#mbp-screen)"/>
+  <!-- Wallpaper Gradient Curve -->
+  <path d="M120 200 C 220 140, 360 260, 480 180 L 480 290 L 120 290 Z" fill="#6366f1" opacity="0.35"/>
+  <path d="M120 240 C 200 190, 320 270, 480 220 L 480 290 L 120 290 Z" fill="#ec4899" opacity="0.25"/>
+  <!-- Camera notch -->
+  <rect x="286" y="62" width="28" height="8" rx="3" fill="#000"/>
+  <circle cx="300" cy="66" r="2" fill="#1f2937"/>
+  <!-- Base Unibody -->
+  <path d="M65 300 L 535 300 C 535 300 528 355 515 355 L 85 355 C 72 355 65 300 65 300 Z" fill="url(#mbp-spacegray)" stroke="#6b7280" stroke-width="1"/>
+  <!-- Keyboard area -->
+  <rect x="135" y="306" width="330" height="25" rx="4" fill="#111827"/>
+  <!-- Giant Force Touch Trackpad -->
+  <rect x="235" y="335" width="130" height="17" rx="3" fill="#4b5563" stroke="#6b7280" stroke-width="0.8"/>
+  <!-- Thumb notch -->
+  <rect x="285" y="300" width="30" height="3" rx="1.5" fill="#374151"/>
+  <text x="300" y="415" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="700" fill="#374151" text-anchor="middle" letter-spacing="1.5">APPLE MACBOOK PRO • RETINA PRO WORKFLOW</text>
+</svg>

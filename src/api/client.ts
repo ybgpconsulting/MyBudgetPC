@@ -58,7 +58,9 @@ class ApiClient {
       if (res.status === 409) throw new Error((data as { error?: string }).error || 'That item was just changed by another staff member.');
       if (res.status === 422) throw new Error('The submitted data could not be processed.');
       if (res.status === 429) throw new Error('Too many requests. Please try again shortly.');
-      if (res.status === 503) throw new Error('The inventory service is temporarily unavailable.');
+      if (res.status === 503) {
+        throw new Error((data as { error?: string }).error || 'The inventory service is temporarily unavailable.');
+      }
       throw new Error((data as { error?: string }).error || `Request failed: ${res.status}`);
     }
     if (!contentType.includes('application/json')) throw new Error('The service returned an invalid response.');
@@ -85,7 +87,7 @@ class ApiClient {
     }
     const contentType = res.headers.get('content-type') || '';
     const text = await res.text();
-    let data: { error?: string; url?: string; filename?: string; size?: number } = {};
+    let data: { error?: string; id?: string; url?: string; filename?: string; size?: number } = {};
     if (contentType.includes('application/json')) {
       try {
         data = JSON.parse(text);
@@ -95,7 +97,7 @@ class ApiClient {
     }
     if (!res.ok) throw new Error(data.error || `Upload failed: ${res.status}`);
     if (!data.url) throw new Error('Upload service returned no image URL.');
-    return data as { url: string; filename: string; size: number };
+    return data as { id?: string; url: string; filename: string; size: number };
   }
 }
 

@@ -34,6 +34,9 @@ jobs:
       - name: Verify Cloudflare preview preflight
         run: npm run cloudflare:preview-preflight
 
+      - name: Verify Cloudflare preview bundle
+        run: npm run cloudflare:preview-dry-run
+
       - name: Check git diff for whitespace or conflict markers
         run: git diff --check
 

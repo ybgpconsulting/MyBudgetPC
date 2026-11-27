@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 450" fill="none">
+  <defs>
+    <linearGradient id="ipad-bg" x1="0" y1="0" x2="600" y2="450" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#f8fafc"/>
+    </linearGradient>
+    <linearGradient id="ipad-screen" x1="170" y1="50" x2="430" y2="370" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#090d16"/>
+      <stop offset="100%" stop-color="#1e293b"/>
+    </linearGradient>
+  </defs>
+  <rect width="600" height="450" rx="20" fill="url(#ipad-bg)"/>
+  <ellipse cx="300" cy="385" rx="140" ry="14" fill="#000" opacity="0.08"/>
+  <!-- Tablet Frame -->
+  <rect x="175" y="45" width="250" height="330" rx="22" fill="#374151" stroke="#6b7280" stroke-width="1.5"/>
+  <rect x="187" y="57" width="226" height="306" rx="14" fill="url(#ipad-screen)"/>
+  <!-- Wallpaper Art -->
+  <circle cx="300" cy="200" r="70" fill="#f43f5e" opacity="0.25"/>
+  <circle cx="260" cy="240" r="50" fill="#8b5cf6" opacity="0.25"/>
+  <circle cx="300" cy="51" r="2.5" fill="#6b7280"/>
+  <!-- Home Indicator Bar -->
+  <rect x="270" y="352" width="60" height="3" rx="1.5" fill="#ffffff" opacity="0.6"/>
+  <text x="300" y="420" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="700" fill="#374151" text-anchor="middle" letter-spacing="1.5">APPLE iPAD • PORTABLE RETINA DISPLAY</text>
+</svg>
