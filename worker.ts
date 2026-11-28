@@ -1,4 +1,5 @@
 import { onRequest } from './functions/api/[[path]]';
+import { expireReservations } from './functions/api/router';
 
 type ApiEnvironment = Parameters<typeof onRequest>[0]['env'];
 
@@ -20,5 +21,12 @@ export default {
       return new Response(null, { status: 404 });
     }
     return response;
+  },
+  async scheduled(_controller: { scheduledTime: number }, env: WorkerEnvironment): Promise<void> {
+    if (!env.DB) throw new Error('D1 database is not configured.');
+    await expireReservations(env.DB, {
+      id: 'system:reservation-expiry',
+      name: 'Reservation expiry scheduler',
+    }, new Date().toISOString());
   },
 };

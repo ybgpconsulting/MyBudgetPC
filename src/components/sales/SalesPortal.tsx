@@ -55,7 +55,7 @@ export const SalesPortal: React.FC = () => {
 
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('All');
-  const [statusFilter, setStatusFilter] = useState<'All' | 'Available' | 'Booked' | 'Sold Out'>('All');
+  const [statusFilter, setStatusFilter] = useState<'All' | 'Available' | 'Booked' | 'Sold Out' | 'Retired' | 'Unavailable'>('All');
   const [showAddModal, setShowAddModal] = useState(false);
   const [editingItem, setEditingItem] = useState<PhoneItem | null>(null);
   const [customerAction, setCustomerAction] = useState<{ item: PhoneItem; action: 'reserve' | 'sell' } | null>(null);
@@ -564,13 +564,15 @@ export const SalesPortal: React.FC = () => {
             <div className="flex items-center gap-2 self-end sm:self-auto">
               <select
                 value={statusFilter}
-                onChange={e => setStatusFilter(e.target.value as any)}
+                onChange={e => setStatusFilter(e.target.value as typeof statusFilter)}
                 className="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-700"
               >
                 <option value="All">All Statuses</option>
                 <option value="Available">Available Units Only</option>
                 <option value="Booked">Booked Units</option>
                 <option value="Sold Out">Sold Out Units</option>
+                <option value="Retired">Retired Units</option>
+                <option value="Unavailable">Uninspected Units</option>
               </select>
 
               <span className="text-xs text-slate-500 font-mono">

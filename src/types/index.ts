@@ -1,6 +1,6 @@
-export type ConditionGrade = 'A+' | 'A' | 'B' | 'C' | 'Like New (Flawless)' | 'Excellent (9.5/10)' | 'Very Good (8.5/10)' | 'Good (Minor Marks)';
+export type ConditionGrade = 'Unverified' | 'A+' | 'A' | 'B' | 'C' | 'Like New (Flawless)' | 'Excellent (9.5/10)' | 'Very Good (8.5/10)' | 'Good (Minor Marks)';
 
-export type StockStatus = 'Available' | 'Booked' | 'Sold Out' | 'Retired';
+export type StockStatus = 'Available' | 'Booked' | 'Sold Out' | 'Retired' | 'Unavailable';
 
 export type ProductCategory = string;
 
@@ -17,6 +17,8 @@ export interface PhoneItem {
   colorHex?: string;
   condition: ConditionGrade;
   conditionDescription: string;
+  publicationStatus?: 'draft' | 'published';
+  detailsVerified?: boolean;
   batteryHealth?: number;
   price: number;
   originalMsp?: number;
@@ -44,6 +46,7 @@ export interface PhoneItem {
   };
   keyFeatures: string[];
   inspectionPassed: string[];
+  units?: ApiInventoryUnit[];
   stockTag?: string;
   screenSize?: string;
   ram?: string;
@@ -113,16 +116,19 @@ export interface ApiProduct {
   colour: string;
   colorHex: string | null;
   priceInr: number;
+  priceVerified?: boolean;
   originalMsp: number | null;
   billAvailable: boolean;
   billAmount: number | null;
   conditionGrade: string;
   conditionDescription: string;
+  publicationStatus: 'draft' | 'published';
+  detailsVerified: boolean;
   batteryHealth: number | null;
   screenSize: string | null;
   ram: string | null;
   processor: string | null;
-  stockTag: string;
+  stockTag?: string;
   priceDrop: boolean;
   featured: boolean;
   inBox: {
@@ -149,14 +155,35 @@ export interface ApiProduct {
 }
 
 export interface ApiInventoryUnit {
-  id: string;
-  productId: string;
-  stockTag: string;
+  id?: string;
+  productId?: string;
+  stockTag?: string;
   imei?: string | null;
-  status: 'available' | 'reserved' | 'sold' | 'retired';
+  status: 'available' | 'reserved' | 'sold' | 'retired' | 'unavailable';
+  inspectionPassed?: boolean;
   salePriceInr: number | null;
-  createdAt: string;
-  updatedAt: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface InspectionInput {
+  displayOk: boolean;
+  touchOk: boolean;
+  batteryOk: boolean;
+  camerasOk: boolean;
+  speakersOk: boolean;
+  microphoneOk: boolean;
+  chargingOk: boolean;
+  biometricOk: boolean;
+  trueToneOk?: boolean | null;
+  sensorsOk: boolean;
+  buttonsOk: boolean;
+  networkOk: boolean;
+  wifiOk: boolean;
+  bluetoothOk: boolean;
+  physicalCondition?: string;
+  replacedParts?: string;
+  technicianNotes?: string;
 }
 
 export interface ApiReservation {

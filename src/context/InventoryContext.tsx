@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
-import { PhoneItem, FilterOptions, ProductCategory, ApiProduct } from '../types';
+import { PhoneItem, FilterOptions, ProductCategory, ApiProduct, ApiInventoryUnit, InspectionInput } from '../types';
 import { api } from '../api/client';
 import { fetchAllCatalogProducts, CatalogPage } from '../utils/catalogPagination';
 import { buildStorePath, categoryFromSlug, parseStoreRoute, slugifyCategory } from '../utils/storeRoutes';
@@ -20,7 +20,9 @@ interface InventoryContextType {
   resetFilters: () => void;
   setCategoryFilter: (category: string) => void;
   addPhone: (phone: Omit<PhoneItem, 'id' | 'dateAdded'>) => Promise<void>;
-  updatePhone: (phone: PhoneItem) => Promise<void>;
+  addInventoryUnit: (productId: string, stockTag: string, salePriceInr?: number) => Promise<void>;
+  recordInspection: (inventoryUnitId: string, inspection: InspectionInput) => Promise<void>;
+  updatePhone: (phone: PhoneItem) => Promise<{ publicationStatus: 'draft' | 'published'; detailsVerified: boolean }>;
   deletePhone: (id: string) => Promise<void>;
   deleteInventoryUnit: (id: string) => Promise<void>;
   reservePhone: (inventoryUnitId: string, customerName: string, customerPhone: string, durationMinutes?: number) => Promise<void>;
@@ -67,7 +69,9 @@ const emptyInventoryContext: InventoryContextType = {
   resetFilters: () => undefined,
   setCategoryFilter: () => undefined,
   addPhone: async () => undefined,
-  updatePhone: async () => undefined,
+  addInventoryUnit: async () => undefined,
+  recordInspection: async () => undefined,
+  updatePhone: async () => ({ publicationStatus: 'draft', detailsVerified: false }),
   deletePhone: async () => undefined,
   deleteInventoryUnit: async () => undefined,
   reservePhone: async () => undefined,
@@ -85,13 +89,19 @@ const emptyInventoryContext: InventoryContextType = {
 
 function mapApiProductToPhoneItem(apiProduct: ApiProduct): PhoneItem {
   const images = apiProduct.images?.map(img => img.url).filter(Boolean) || [];
-  const unit = apiProduct.units?.find(candidate => candidate.status === 'available') || apiProduct.units?.[0];
-  const statusMap: Record<string, PhoneItem['status']> = {
-    available: 'Available',
-    reserved: 'Booked',
-    sold: 'Sold Out',
-    retired: 'Retired',
-  };
+  const units = apiProduct.units || [];
+  const availableUnit = units.find(candidate => candidate.status === 'available' && candidate.inspectionPassed);
+  const reservedUnit = units.find(candidate => candidate.status === 'reserved');
+  const soldUnit = units.find(candidate => candidate.status === 'sold');
+  const retiredUnit = units.find(candidate => candidate.status === 'retired');
+  const uninspectedUnit = units.find(candidate => candidate.status === 'available');
+  const unit = availableUnit || reservedUnit || soldUnit || retiredUnit || uninspectedUnit || units[0];
+  const status = availableUnit ? 'Available'
+    : reservedUnit ? 'Booked'
+      : soldUnit ? 'Sold Out'
+        : retiredUnit ? 'Retired'
+          : uninspectedUnit ? 'Unavailable'
+            : 'Unavailable';
   const inBox = apiProduct.inBox || {};
   return {
     id: apiProduct.id,
@@ -104,6 +114,8 @@ function mapApiProductToPhoneItem(apiProduct: ApiProduct): PhoneItem {
     colorHex: apiProduct.colorHex || undefined,
     condition: apiProduct.conditionGrade as PhoneItem['condition'],
     conditionDescription: apiProduct.conditionDescription,
+    publicationStatus: apiProduct.publicationStatus,
+    detailsVerified: apiProduct.detailsVerified,
     batteryHealth: apiProduct.batteryHealth ?? undefined,
     price: apiProduct.priceInr,
     originalMsp: apiProduct.originalMsp ?? undefined,
@@ -111,8 +123,9 @@ function mapApiProductToPhoneItem(apiProduct: ApiProduct): PhoneItem {
     billAmount: apiProduct.billAmount ?? undefined,
     priceDrop: apiProduct.priceDrop,
     featured: apiProduct.featured,
-    status: statusMap[unit?.status || 'available'] || 'Available',
-    availableQuantity: apiProduct.units?.filter(candidate => candidate.status === 'available').length || 0,
+    status,
+    availableQuantity: units.filter(candidate => candidate.status === 'available'
+      && (candidate.inspectionPassed ?? true)).length,
     dateAdded: apiProduct.dateAdded || new Date().toISOString().split('T')[0],
     images: images.length > 0 ? images : ['/product-placeholder.svg'],
     inBox: {
@@ -125,6 +138,7 @@ function mapApiProductToPhoneItem(apiProduct: ApiProduct): PhoneItem {
     },
     keyFeatures: apiProduct.keyFeatures || [],
     inspectionPassed: [],
+    units,
     stockTag: apiProduct.stockTag,
     screenSize: apiProduct.screenSize || undefined,
     ram: apiProduct.ram,
@@ -132,7 +146,7 @@ function mapApiProductToPhoneItem(apiProduct: ApiProduct): PhoneItem {
   };
 }
 
-function mapPhoneItemToApiPayload(phone: Omit<PhoneItem, 'id' | 'dateAdded'>) {
+function mapPhoneItemToApiPayload(phone: Omit<PhoneItem, 'id' | 'dateAdded'>, includePublicationFields: boolean) {
   const payload: Record<string, unknown> = {
     category: phone.category || 'Computer equipment',
     brand: phone.brand,
@@ -153,7 +167,14 @@ function mapPhoneItemToApiPayload(phone: Omit<PhoneItem, 'id' | 'dateAdded'>) {
     featured: phone.featured ?? false,
     inBox: phone.inBox,
     keyFeatures: phone.keyFeatures || [],
-    images: phone.images.map((url, index) => ({ url, altText: `${phone.brand} ${phone.model}`, sortOrder: index, isPrimary: index === 0 })),
+    images: phone.images.map((url, index) => ({
+      url,
+      altText: url.includes('/product-images/')
+        ? `${phone.brand} ${phone.model} representative illustration, not a photo of a specific unit`
+        : `${phone.brand} ${phone.model} product image`,
+      sortOrder: index,
+      isPrimary: index === 0,
+    })),
   };
 
   // Only include optional string fields if they have truthy values (avoid sending null for optional strings)
@@ -161,6 +182,10 @@ function mapPhoneItemToApiPayload(phone: Omit<PhoneItem, 'id' | 'dateAdded'>) {
   if (phone.processor) payload.processor = phone.processor;
   if (phone.ram === '') payload.ram = undefined;
   if (phone.processor === '') payload.processor = undefined;
+  if (includePublicationFields) {
+    payload.publicationStatus = phone.publicationStatus || 'draft';
+    payload.detailsVerified = phone.detailsVerified || false;
+  }
 
   return payload;
 }
@@ -270,16 +295,37 @@ export const InventoryProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   };
 
   const addPhone = useCallback(async (newPhoneData: Omit<PhoneItem, 'id' | 'dateAdded'>) => {
-    const payload = mapPhoneItemToApiPayload(newPhoneData);
+    const payload = mapPhoneItemToApiPayload(newPhoneData, user?.role === 'admin');
     await api.post('/api/products', payload);
+    await refreshPhones();
+  }, [refreshPhones, user?.role]);
+
+  const addInventoryUnit = useCallback(async (productId: string, stockTag: string, salePriceInr?: number) => {
+    await api.post('/api/inventory', { productId, stockTag, salePriceInr });
+    await refreshPhones();
+  }, [refreshPhones]);
+
+  const recordInspection = useCallback(async (inventoryUnitId: string, inspection: InspectionInput) => {
+    await api.post('/api/inspections', { inventoryUnitId, ...inspection });
     await refreshPhones();
   }, [refreshPhones]);
 
   const updatePhone = useCallback(async (updatedPhone: PhoneItem) => {
-    const payload = mapPhoneItemToApiPayload(updatedPhone);
-    await api.patch(`/api/products/${updatedPhone.id}`, payload);
+    const payload = mapPhoneItemToApiPayload(updatedPhone, user?.role === 'admin');
+    const previousPhone = phones.find(phone => phone.id === updatedPhone.id);
+    if (previousPhone) {
+      const previousPayload = mapPhoneItemToApiPayload(previousPhone, user?.role === 'admin');
+      for (const key of Object.keys(payload)) {
+        if (JSON.stringify(payload[key]) === JSON.stringify(previousPayload[key])) delete payload[key];
+      }
+    }
+    const result = await api.patch<{ publicationStatus: 'draft' | 'published'; detailsVerified: boolean }>(
+      `/api/products/${updatedPhone.id}`,
+      payload,
+    );
     await refreshPhones();
-  }, [refreshPhones]);
+    return result;
+  }, [phones, refreshPhones, user?.role]);
 
   const deletePhone = useCallback(async (id: string) => {
     await api.del(`/api/products/${id}`);
@@ -376,6 +422,8 @@ export const InventoryProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         resetFilters,
         setCategoryFilter,
         addPhone,
+        addInventoryUnit,
+        recordInspection,
         updatePhone,
         deletePhone,
         deleteInventoryUnit,

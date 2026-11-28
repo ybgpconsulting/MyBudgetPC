@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -98,9 +98,26 @@ async function main(configPath = 'wrangler.jsonc') {
     throw new Error(`Unable to read valid JSON from ${configPath}: ${error instanceof Error ? error.message : String(error)}`);
   }
 
-  const migration = await readFile(resolve(projectRoot, 'db/d1-migrations/0001_normalized_storage.sql'), 'utf8');
-  if (!migration.includes('CREATE TABLE products') || !migration.includes('CREATE TABLE inventory_units')) {
-    throw new Error('D1 migration does not create the normalized products and inventory tables.');
+  const migrationDirectory = resolve(projectRoot, 'db/d1-migrations');
+  const migrationFiles = (await readdir(migrationDirectory))
+    .filter((name) => /^\d+_[\w-]+\.sql$/.test(name))
+    .sort();
+  for (const requiredMigration of [
+    '0001_normalized_storage.sql',
+    '0002_catalog_import.sql',
+    '0003_catalogue_publication_safety.sql',
+  ]) {
+    if (!migrationFiles.includes(requiredMigration)) {
+      throw new Error(`Required D1 migration is missing: ${requiredMigration}.`);
+    }
+  }
+  const [schema, catalogueSafety] = await Promise.all([
+    readFile(resolve(migrationDirectory, '0001_normalized_storage.sql'), 'utf8'),
+    readFile(resolve(migrationDirectory, '0003_catalogue_publication_safety.sql'), 'utf8'),
+  ]);
+  if (!schema.includes('CREATE TABLE products') || !schema.includes('CREATE TABLE inventory_units')
+    || !catalogueSafety.includes("DEFAULT 'draft'") || !catalogueSafety.includes('price_verified')) {
+    throw new Error('D1 migrations do not include the expected schema and catalogue safety controls.');
   }
 
   const preview = process.argv.includes('--preview');

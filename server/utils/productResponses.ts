@@ -21,20 +21,26 @@ interface StaffInventoryUnitResponse extends PublicInventoryUnitResponse {
   stockTag: string;
   imei: string | null | undefined;
   inspection: unknown;
+  inspectionPassed: boolean;
   createdAt: Date | string;
   updatedAt: Date | string | undefined;
 }
 
-export function serializeInventoryUnit(unit: InventoryUnitRecord, includeStaffDetails: true): StaffInventoryUnitResponse;
-export function serializeInventoryUnit(unit: InventoryUnitRecord, includeStaffDetails: false): PublicInventoryUnitResponse;
+export function serializeInventoryUnit(unit: InventoryUnitRecord, includeStaffDetails: true, priceVerified?: boolean): StaffInventoryUnitResponse;
+export function serializeInventoryUnit(unit: InventoryUnitRecord, includeStaffDetails: false, priceVerified?: boolean): PublicInventoryUnitResponse;
 export function serializeInventoryUnit(
   unit: InventoryUnitRecord,
   includeStaffDetails: boolean,
+  priceVerified?: boolean,
 ): StaffInventoryUnitResponse | PublicInventoryUnitResponse;
-export function serializeInventoryUnit(unit: InventoryUnitRecord, includeStaffDetails: boolean) {
+export function serializeInventoryUnit(unit: InventoryUnitRecord, includeStaffDetails: boolean, priceVerified = true) {
+  const inspectionPassed = typeof unit.inspection === 'object'
+    && unit.inspection !== null
+    && 'overallPass' in unit.inspection
+    && unit.inspection.overallPass === true;
   const response = {
-    status: unit.status,
-    salePriceInr: unit.sale_price_inr,
+    status: unit.status === 'available' && !inspectionPassed ? 'unavailable' : unit.status,
+    salePriceInr: priceVerified ? unit.sale_price_inr : null,
   };
   if (!includeStaffDetails) return response;
 
@@ -44,8 +50,9 @@ export function serializeInventoryUnit(unit: InventoryUnitRecord, includeStaffDe
     stockTag: unit.stock_tag,
     imei: unit.imei,
     status: unit.status,
-    salePriceInr: unit.sale_price_inr,
+    salePriceInr: priceVerified ? unit.sale_price_inr : null,
     inspection: unit.inspection,
+    inspectionPassed,
     createdAt: unit.created_at,
     updatedAt: unit.updated_at,
   };

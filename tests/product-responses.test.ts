@@ -9,7 +9,7 @@ const inventoryUnit = {
   imei: '123456789012345',
   status: 'available',
   sale_price_inr: 42000,
-  inspection: { notes: 'Internal staff notes' },
+  inspection: { overallPass: false, notes: 'Internal staff notes' },
   created_at: '2026-10-29T00:00:00.000Z',
   updated_at: '2026-10-29T00:00:00.000Z',
 };
@@ -17,10 +17,16 @@ const inventoryUnit = {
 test('public product responses omit inventory identifiers and inspection data', () => {
   const response = serializeInventoryUnit(inventoryUnit, false);
 
-  assert.deepEqual(response, { status: 'available', salePriceInr: 42000 });
+  assert.deepEqual(response, { status: 'unavailable', salePriceInr: 42000 });
   assert.equal('id' in response, false);
   assert.equal('imei' in response, false);
   assert.equal('inspection' in response, false);
+});
+
+test('public product responses mask unverified unit prices', () => {
+  const response = serializeInventoryUnit(inventoryUnit, false, false);
+
+  assert.deepEqual(response, { status: 'unavailable', salePriceInr: null });
 });
 
 test('authenticated staff product responses retain inventory details', () => {
@@ -29,6 +35,7 @@ test('authenticated staff product responses retain inventory details', () => {
   assert.equal(response.id, inventoryUnit.id);
   assert.equal(response.imei, inventoryUnit.imei);
   assert.deepEqual(response.inspection, inventoryUnit.inspection);
+  assert.equal(response.inspectionPassed, false);
 });
 
 test('product inspection data is staff-only', () => {

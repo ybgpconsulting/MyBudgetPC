@@ -41,6 +41,24 @@ router.post('/', authenticate, authorize('admin', 'sales'), validate(createReser
     const result = await withTransaction(async (client) => {
       const { inventoryUnitId, customerId, customerName, customerPhone, customerEmail, durationMinutes, notes } = req.body;
 
+      const { rows: expired } = await client.query(
+        `UPDATE reservations SET status = 'expired', updated_at = now()
+         WHERE inventory_unit_id = $1 AND status IN ('pending', 'active') AND expires_at <= now()
+         RETURNING id, inventory_unit_id`,
+        [inventoryUnitId]
+      );
+      for (const reservation of expired) {
+        await client.query(
+          `UPDATE inventory_units SET status = 'available', updated_at = now()
+           WHERE id = $1 AND status = 'reserved' AND deleted_at IS NULL
+             AND NOT EXISTS (SELECT 1 FROM reservations WHERE inventory_unit_id = $1 AND status IN ('pending', 'active'))`,
+          [reservation.inventory_unit_id]
+        );
+        await createAuditLog(req, 'RESERVATION_EXPIRED', 'reservation', reservation.id, {
+          inventoryUnitId: reservation.inventory_unit_id,
+        }, client);
+      }
+
       // Find or create customer
       let actualCustomerId = customerId;
       if (!actualCustomerId) {
@@ -56,11 +74,12 @@ router.post('/', authenticate, authorize('admin', 'sales'), validate(createReser
 
       // Lock inventory unit
       const { rows: units } = await client.query(
-        'SELECT * FROM inventory_units WHERE id = $1 FOR UPDATE',
+        'SELECT * FROM inventory_units WHERE id = $1 AND deleted_at IS NULL FOR UPDATE',
         [inventoryUnitId]
       );
       if (units.length === 0) throw new Error('UNIT_NOT_FOUND');
       if (units[0].status !== 'available') throw new Error('UNIT_NOT_AVAILABLE');
+      if (units[0].inspection?.overallPass !== true) throw new Error('UNIT_NOT_INSPECTED');
 
       // Cancel any existing active reservations for this unit
       await client.query(
@@ -99,6 +118,7 @@ router.post('/', authenticate, authorize('admin', 'sales'), validate(createReser
   } catch (err: any) {
     if (err.message === 'UNIT_NOT_FOUND') return res.status(404).json({ error: 'Inventory unit not found.' });
     if (err.message === 'UNIT_NOT_AVAILABLE') return res.status(409).json({ error: 'Unit is not available for reservation.' });
+    if (err.message === 'UNIT_NOT_INSPECTED') return res.status(409).json({ error: 'A passed inspection is required before reserving this unit.' });
     if (err.message === 'CUSTOMER_REQUIRED') return res.status(400).json({ error: 'Customer information required.' });
     console.error('Reservation create error:', err);
     res.status(500).json({ error: 'Internal server error.' });
@@ -151,7 +171,7 @@ router.post('/expire', authenticate, authorize('admin'), async (req: Request, re
       for (const r of expired) {
         await client.query(
           `UPDATE inventory_units SET status = 'available', updated_at = now()
-           WHERE id = $1 AND status = 'reserved'`,
+           WHERE id = $1 AND status = 'reserved' AND deleted_at IS NULL`,
           [r.inventory_unit_id]
         );
         await createAuditLog(req, 'RESERVATION_EXPIRED', 'reservation', r.id, { inventoryUnitId: r.inventory_unit_id }, client);

@@ -41,11 +41,6 @@ const routes = [
   '/shop/accessories',
 ];
 
-const { CATALOG_PRODUCTS } = await import('../src/data/catalogProducts.ts');
-for (const product of CATALOG_PRODUCTS) {
-  if (product.id) routes.push(`/product/${encodeURIComponent(product.id)}`);
-  if (product.slug && product.slug !== product.id) routes.push(`/product/${encodeURIComponent(product.slug)}`);
-}
 const urls = routes.map((route) => `  <url><loc>${origin}${route}</loc></url>`).join('\n');
 const sitemap = [
   '<?xml version="1.0" encoding="UTF-8"?>',

@@ -72,6 +72,7 @@ interface AuthUser {
   email: string;
   role: 'admin' | 'sales';
   name: string;
+  credentialVersion: string;
   exp: number;
 }
 
@@ -85,6 +86,9 @@ interface ProductRow extends Record<string, unknown> {
   color_hex: string | null;
   condition_grade: string;
   condition_description: string;
+  publication_status: 'draft' | 'published';
+  details_verified: number;
+  price_verified: number;
   battery_health: number | null;
   price_inr: number;
   original_msp: number | null;
@@ -150,14 +154,34 @@ async function getSigningKey(secret: string, usages: KeyUsage[]): Promise<Crypto
   return crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, usages);
 }
 
-async function issueToken(user: Omit<AuthUser, 'exp'>, secret: string): Promise<string> {
-  const payload = base64UrlEncode(encoder.encode(JSON.stringify({ ...user, exp: Date.now() + 8 * 60 * 60 * 1000 })));
+async function getCredentialVersion(
+  user: Pick<AuthUser, 'email' | 'role'>,
+  password: string,
+  secret: string,
+): Promise<string> {
+  const value = `${user.role}\n${user.email}\n${password}`;
+  const signature = await crypto.subtle.sign('HMAC', await getSigningKey(secret, ['sign']), encoder.encode(value));
+  return base64UrlEncode(new Uint8Array(signature));
+}
+
+async function issueToken(
+  user: Omit<AuthUser, 'exp' | 'credentialVersion'>,
+  password: string,
+  secret: string,
+): Promise<string> {
+  const credentialVersion = await getCredentialVersion(user, password, secret);
+  const payload = base64UrlEncode(encoder.encode(JSON.stringify({
+    ...user,
+    credentialVersion,
+    exp: Date.now() + 8 * 60 * 60 * 1000,
+  })));
   const signature = await crypto.subtle.sign('HMAC', await getSigningKey(secret, ['sign']), encoder.encode(payload));
   return `${payload}.${base64UrlEncode(new Uint8Array(signature))}`;
 }
 
-async function authUser(request: Request, secret: string): Promise<AuthUser | null> {
+async function authUser(request: Request, env: Env): Promise<AuthUser | null> {
   const token = request.headers.get('authorization')?.replace(/^Bearer\s+/i, '');
+  const secret = env.MBPC_AUTH_SECRET || '';
   if (!token || secret.length < 32) return null;
   const [payload, signature, extra] = token.split('.');
   if (!payload || !signature || extra) return null;
@@ -170,7 +194,23 @@ async function authUser(request: Request, secret: string): Promise<AuthUser | nu
     );
     if (!valid) return null;
     const user = JSON.parse(new TextDecoder().decode(base64UrlDecode(payload))) as AuthUser;
-    if (!user.id || !user.email || !['admin', 'sales'].includes(user.role) || user.exp <= Date.now()) return null;
+    if (!user.id || !user.email || !user.credentialVersion
+      || !['admin', 'sales'].includes(user.role) || user.exp <= Date.now()) return null;
+    const credentials = user.role === 'admin'
+      ? {
+        id: 'mbpc-admin',
+        email: env.MBPC_ADMIN_EMAIL?.trim().toLowerCase(),
+        password: env.MBPC_ADMIN_PASSWORD,
+      }
+      : {
+        id: 'mbpc-sales',
+        email: env.MBPC_SALES_EMAIL?.trim().toLowerCase(),
+        password: env.MBPC_SALES_PASSWORD,
+      };
+    if (!credentials.email || !credentials.password || credentials.password.length < 12
+      || user.id !== credentials.id || user.email !== credentials.email) return null;
+    const credentialVersion = await getCredentialVersion(user, credentials.password, secret);
+    if (!safePasswordEqual(user.credentialVersion, credentialVersion)) return null;
     return user;
   } catch {
     return null;
@@ -217,6 +257,68 @@ function bound(db: StoreDatabase, item: { sql: string; values: unknown[] }) {
   return statement(db, item.sql, item.values);
 }
 
+async function expireOverdueReservation(
+  db: StoreDatabase,
+  user: AuthUser,
+  inventoryUnitId: string,
+  now: string,
+) {
+  const reservation = await first<{ id: string }>(db, `
+    SELECT id FROM reservations
+    WHERE inventory_unit_id = ? AND status IN ('pending', 'active') AND expires_at <= ?
+    ORDER BY expires_at LIMIT 1
+  `, [inventoryUnitId, now]);
+  if (!reservation) return false;
+  const results = await db.batch([
+    statement(db, `UPDATE reservations SET status = 'expired', updated_at = ?
+      WHERE id = ? AND status IN ('pending', 'active') AND expires_at <= ?`,
+    [now, reservation.id, now]),
+    statement(db, `UPDATE inventory_units SET status = 'available', operation_id = ?, updated_at = ?
+      WHERE id = ? AND status = 'reserved' AND deleted_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM reservations WHERE inventory_unit_id = ? AND status IN ('pending', 'active'))`,
+    [uuid(), now, inventoryUnitId, inventoryUnitId]),
+    statement(db, `INSERT INTO audit_logs (
+      id, actor_id, actor_name, action, entity, entity_id, details_json, created_at
+    ) SELECT ?, ?, ?, 'RESERVATION_EXPIRED', 'reservation', ?, ?, ?
+    WHERE EXISTS (SELECT 1 FROM reservations WHERE id = ? AND status = 'expired')
+      AND NOT EXISTS (SELECT 1 FROM audit_logs WHERE entity = 'reservation'
+        AND entity_id = ? AND action = 'RESERVATION_EXPIRED')`, [
+      uuid(), user.id, user.name, reservation.id,
+      JSON.stringify({ inventoryUnitId }), now, reservation.id, reservation.id,
+    ]),
+  ]);
+  return Boolean(results[0]?.meta.changes);
+}
+
+export async function expireReservations(
+  db: StoreDatabase,
+  user: Pick<AuthUser, 'id' | 'name'>,
+  now: string,
+) {
+  const results = await db.batch([
+    statement(db, `UPDATE reservations SET status = 'expired', updated_at = ?
+      WHERE status IN ('pending', 'active') AND expires_at <= ?`, [now, now]),
+    statement(db, `UPDATE inventory_units SET status = 'available', operation_id = ?, updated_at = ?
+      WHERE status = 'reserved' AND deleted_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM reservations WHERE inventory_unit_id = inventory_units.id AND status IN ('pending', 'active'))
+      AND EXISTS (SELECT 1 FROM reservations WHERE inventory_unit_id = inventory_units.id AND status = 'expired')`,
+    [uuid(), now]),
+    statement(db, `INSERT INTO audit_logs (
+      id, actor_id, actor_name, action, entity, entity_id, details_json, created_at
+    )
+    SELECT lower(hex(randomblob(16))), ?, ?, 'RESERVATION_EXPIRED', 'reservation',
+      reservation.id, json_object('inventoryUnitId', reservation.inventory_unit_id), ?
+    FROM reservations reservation
+    WHERE reservation.status = 'expired' AND reservation.expires_at <= ?
+      AND NOT EXISTS (
+        SELECT 1 FROM audit_logs
+        WHERE entity = 'reservation' AND entity_id = reservation.id
+          AND action = 'RESERVATION_EXPIRED'
+      )`, [user.id, user.name, now, now]),
+  ]);
+  return Number(results[0]?.meta.changes || 0);
+}
+
 function productSelect(where: string) {
   return `
     SELECT p.*,
@@ -231,6 +333,7 @@ function productSelect(where: string) {
         SELECT json_group_array(json_object(
           'id', unit.id, 'productId', unit.product_id, 'stockTag', unit.stock_tag,
           'imei', unit.imei, 'status', unit.status, 'salePriceInr', unit.sale_price_inr,
+          'inspectionPassed', COALESCE(json_extract(unit.inspection_json, '$.overallPass'), 0),
           'createdAt', unit.created_at, 'updatedAt', unit.updated_at
         ))
         FROM inventory_units unit
@@ -255,9 +358,16 @@ function mapProduct(row: ProductRow): ApiProduct {
     sortOrder: Number(image.sortOrder),
     isPrimary: Boolean(image.isPrimary),
   }));
-  const units = parseJson<ApiInventoryUnit[]>(row.units_json, []);
+  const units = parseJson<ApiInventoryUnit[]>(row.units_json, []).map(unit => {
+    const inspectionPassed = Boolean(unit.inspectionPassed);
+    return {
+      ...unit,
+      inspectionPassed,
+    };
+  });
   images.sort((left, right) => left.sortOrder - right.sortOrder);
-  units.sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id));
+  units.sort((left, right) => (left.createdAt || '').localeCompare(right.createdAt || '')
+    || (left.id || '').localeCompare(right.id || ''));
   return {
     id: row.id,
     category: row.category,
@@ -268,6 +378,9 @@ function mapProduct(row: ProductRow): ApiProduct {
     colorHex: row.color_hex,
     conditionGrade: row.condition_grade,
     conditionDescription: row.condition_description,
+    publicationStatus: row.publication_status,
+    detailsVerified: row.details_verified === 1,
+    priceVerified: row.price_verified === 1,
     batteryHealth: row.battery_health,
     priceInr: row.price_inr,
     originalMsp: row.original_msp,
@@ -298,12 +411,14 @@ function serializePublicProduct(product: ApiProduct) {
     storage: product.storage,
     colour: product.colour,
     colorHex: product.colorHex,
-    priceInr: product.priceInr,
+    priceInr: product.priceVerified ? product.priceInr : 0,
     originalMsp: product.originalMsp,
     billAvailable: product.billAvailable,
     billAmount: product.billAmount,
     conditionGrade: product.conditionGrade,
     conditionDescription: product.conditionDescription,
+    publicationStatus: product.publicationStatus,
+    detailsVerified: product.detailsVerified,
     batteryHealth: product.batteryHealth,
     screenSize: product.screenSize,
     ram: product.ram,
@@ -314,15 +429,23 @@ function serializePublicProduct(product: ApiProduct) {
     inBox: product.inBox,
     keyFeatures: product.keyFeatures,
     images: product.images.map(({ url, altText, sortOrder, isPrimary }) => ({ url, altText, sortOrder, isPrimary })),
-    units: product.units.map(({ status, salePriceInr }) => ({ status, salePriceInr })),
+    units: product.units.map(({ status, salePriceInr, inspectionPassed }) => ({
+      status: status === 'available' && !inspectionPassed ? 'unavailable' : status,
+      salePriceInr: product.priceVerified ? salePriceInr : null,
+    })),
     dateAdded: product.dateAdded,
     createdAt: product.createdAt,
     updatedAt: product.updatedAt,
   };
 }
 
-async function getProduct(db: StoreDatabase, id: string): Promise<ApiProduct | null> {
-  const row = await first<ProductRow>(db, productSelect('WHERE p.id = ? AND p.deleted_at IS NULL'), [id]);
+async function getProduct(db: StoreDatabase, id: string, includeDrafts = true): Promise<ApiProduct | null> {
+  const publicationFilter = includeDrafts ? '' : " AND p.publication_status = 'published' AND p.details_verified = 1";
+  const row = await first<ProductRow>(
+    db,
+    productSelect(`WHERE p.id = ? AND p.deleted_at IS NULL${publicationFilter}`),
+    [id],
+  );
   return row ? mapProduct(row) : null;
 }
 
@@ -526,12 +649,12 @@ async function routeApi(context: { request: Request; env: Env }): Promise<Respon
           email: credentials.email,
           role: credentials.role,
           name: credentials.name,
-        }, secret),
+        }, credentials.password, secret),
         user: { id: credentials.id, email: credentials.email, role: credentials.role, name: credentials.name },
       });
     }
 
-    const user = await authUser(request, env.MBPC_AUTH_SECRET || '');
+    const user = await authUser(request, env);
     if (request.headers.has('authorization') && !user) return json({ error: 'Invalid or expired session.' }, 401);
     if (path === '/health' && method === 'GET') {
       await first(env.DB, 'SELECT COUNT(*) AS products FROM products');
@@ -545,7 +668,7 @@ async function routeApi(context: { request: Request; env: Env }): Promise<Respon
     }
     if (path === '/auth/me' && method === 'GET') {
       if (!user) return json({ error: 'Authentication required.' }, 401);
-      const { exp: _exp, ...publicUser } = user;
+      const { exp: _exp, credentialVersion: _credentialVersion, ...publicUser } = user;
       return json(publicUser);
     }
     if (path.startsWith('/auth/') && method !== 'GET') {
@@ -570,7 +693,10 @@ async function routeApi(context: { request: Request; env: Env }): Promise<Respon
         || (minBattery !== undefined && (!Number.isInteger(minBattery) || minBattery < 0 || minBattery > 100))) {
         return json({ error: 'Invalid query parameters.' }, 400);
       }
-      const conditions = ['p.deleted_at IS NULL'];
+      const conditions = user
+        ? ['p.deleted_at IS NULL']
+        : ["p.deleted_at IS NULL", "p.publication_status = 'published'", 'p.details_verified = 1'];
+      const priceExpression = user ? 'p.price_inr' : 'CASE WHEN p.price_verified = 1 THEN p.price_inr ELSE 0 END';
       const values: unknown[] = [];
       const addCondition = (clause: string, value: unknown) => {
         conditions.push(clause);
@@ -582,8 +708,8 @@ async function routeApi(context: { request: Request; env: Env }): Promise<Respon
       }
       const condition = params.get('condition');
       if (condition !== null) addCondition('p.condition_grade = ?', condition);
-      if (minPrice !== undefined) addCondition('p.price_inr >= ?', minPrice);
-      if (maxPrice !== undefined) addCondition('p.price_inr <= ?', maxPrice);
+      if (minPrice !== undefined) addCondition(`${priceExpression} >= ?`, minPrice);
+      if (maxPrice !== undefined) addCondition(`${priceExpression} <= ?`, maxPrice);
       if (minBattery !== undefined) addCondition('p.battery_health >= ?', minBattery);
       if (featured !== undefined) addCondition('p.featured = ?', featured ? 1 : 0);
       if (priceDrop !== undefined) addCondition('p.price_drop = ?', priceDrop ? 1 : 0);
@@ -597,14 +723,15 @@ async function routeApi(context: { request: Request; env: Env }): Promise<Respon
         conditions.push(`EXISTS (
           SELECT 1 FROM inventory_units available
           WHERE available.product_id = p.id AND available.status = 'available' AND available.deleted_at IS NULL
+          AND json_extract(available.inspection_json, '$.overallPass') = 1
         )`);
       }
       const where = `WHERE ${conditions.join(' AND ')}`;
       const countRow = await first<{ total: number }>(env.DB, `SELECT COUNT(*) AS total FROM products p ${where}`, values);
       const total = Number(countRow?.total || 0);
       const orderBy: Record<string, string> = {
-        'price-asc': 'p.price_inr ASC, p.created_at DESC',
-        'price-desc': 'p.price_inr DESC, p.created_at DESC',
+        'price-asc': `${priceExpression} ASC, p.created_at DESC`,
+        'price-desc': `${priceExpression} DESC, p.created_at DESC`,
         'battery-desc': 'p.battery_health DESC, p.created_at DESC',
         newest: 'p.created_at DESC',
         featured: 'p.featured DESC, p.created_at DESC',
@@ -628,7 +755,7 @@ async function routeApi(context: { request: Request; env: Env }): Promise<Respon
     const productDetail = path.match(/^\/products\/([^/]+)$/);
     const productInventory = path.match(/^\/products\/([^/]+)\/inventory$/);
     if (productDetail && method === 'GET') {
-      const product = await getProduct(env.DB, productDetail[1]);
+      const product = await getProduct(env.DB, productDetail[1], Boolean(user));
       return product ? json(user ? product : serializePublicProduct(product)) : json({ error: 'Product not found.' }, 404);
     }
     if (productInventory && method === 'GET') {
@@ -645,11 +772,15 @@ async function routeApi(context: { request: Request; env: Env }): Promise<Respon
       const parsed = createProductSchema.safeParse(body.value);
       if (!parsed.success) return validationError(parsed.error);
       const data = parsed.data;
+      if ((data.publicationStatus === 'published' || data.detailsVerified) && user!.role !== 'admin') {
+        return json({ error: 'Only an admin can verify or publish product details.' }, 403);
+      }
+      if (data.publicationStatus === 'published' && !data.detailsVerified) {
+        return json({ error: 'Verify the product details before publishing.' }, 400);
+      }
       const id = uuid();
       const now = isoNow();
       const stockTag = data.stockTag?.trim() || `MBPC-${id.slice(0, 8).toUpperCase()}`;
-      const unitId = uuid();
-      const unitStockTag = `${stockTag}-U1`;
       const imageStatements = data.images.map((image, index) => statement(env.DB!, `
         INSERT INTO product_images (id, product_id, url, alt_text, sort_order, is_primary, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -659,18 +790,17 @@ async function routeApi(context: { request: Request; env: Env }): Promise<Respon
         statement(env.DB, `INSERT INTO products (
           id, category, brand, model, storage, colour, color_hex, condition_grade, condition_description,
           battery_health, price_inr, original_msp, bill_available, bill_amount, price_drop, featured,
-          stock_tag, screen_size, ram, processor, in_box_json, key_features_json, date_added, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+          stock_tag, screen_size, ram, processor, in_box_json, key_features_json,
+          publication_status, details_verified, price_verified, date_added, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
           id, data.category, data.brand, data.model, data.storage, data.colour, data.colorHex || null,
           data.conditionGrade, data.conditionDescription, data.batteryHealth ?? null, data.priceInr,
           data.originalMsp ?? null, data.billAvailable ? 1 : 0, data.billAmount ?? null,
           data.priceDrop ? 1 : 0, data.featured ? 1 : 0, stockTag, data.screenSize || null,
           data.ram || null, data.processor || null, JSON.stringify(data.inBox),
-          JSON.stringify(data.keyFeatures), now.slice(0, 10), now, now,
+          JSON.stringify(data.keyFeatures), data.publicationStatus, data.detailsVerified ? 1 : 0,
+          data.priceInr > 0 && data.detailsVerified ? 1 : 0, now.slice(0, 10), now, now,
         ]),
-        statement(env.DB, `INSERT INTO inventory_units (
-          id, product_id, stock_tag, status, sale_price_inr, created_at, updated_at
-        ) VALUES (?, ?, ?, 'available', ?, ?, ?)`, [unitId, id, unitStockTag, data.priceInr, now, now]),
         ...imageStatements,
         bound(env.DB, audit),
       ]);
@@ -686,9 +816,18 @@ async function routeApi(context: { request: Request; env: Env }): Promise<Respon
       const parsed = updateProductSchema.safeParse(body.value);
       if (!parsed.success) return validationError(parsed.error);
       const data = parsed.data;
+      if ((data.publicationStatus !== undefined || data.detailsVerified !== undefined) && user!.role !== 'admin') {
+        return json({ error: 'Only an admin can verify or publish product details.' }, 403);
+      }
+      const existingRow = await first<ProductRow>(
+        env.DB,
+        productSelect('WHERE p.id = ? AND p.deleted_at IS NULL'),
+        [productDetail[1]],
+      );
+      if (!existingRow) return json({ error: 'Product not found.' }, 404);
       const values: unknown[] = [];
       const assignments: string[] = [];
-      const fieldMap: Array<[keyof typeof data, string, (value: unknown) => unknown]> = [
+      const fieldMap: Array<[keyof typeof data, keyof ProductRow, (value: unknown) => unknown]> = [
         ['category', 'category', value => value],
         ['brand', 'brand', value => value],
         ['model', 'model', value => value],
@@ -711,6 +850,16 @@ async function routeApi(context: { request: Request; env: Env }): Promise<Respon
         ['inBox', 'in_box_json', value => JSON.stringify(value)],
         ['keyFeatures', 'key_features_json', value => JSON.stringify(value)],
       ];
+      const contentChanged = fieldMap.some(([source, column, transform]) => {
+        const value = data[source];
+        return value !== undefined
+          && JSON.stringify(transform(value)) !== JSON.stringify(existingRow[column]);
+      }) || (data.images !== undefined && JSON.stringify(data.images.map((image, index) => ({
+        url: image.url,
+        altText: image.altText,
+        sortOrder: image.sortOrder ?? index,
+        isPrimary: image.isPrimary,
+      }))) !== JSON.stringify(mapProduct(existingRow).images));
       for (const [source, column, transform] of fieldMap) {
         const value = data[source];
         if (value !== undefined) {
@@ -718,7 +867,31 @@ async function routeApi(context: { request: Request; env: Env }): Promise<Respon
           values.push(transform(value));
         }
       }
-      if (!assignments.length && data.images === undefined) return json({ error: 'No fields to update.' }, 400);
+      if (!assignments.length && data.images === undefined
+        && data.publicationStatus === undefined && data.detailsVerified === undefined) {
+        return json({ error: 'No fields to update.' }, 400);
+      }
+      const detailsVerified = contentChanged
+        ? false
+        : data.detailsVerified ?? existingRow.details_verified === 1;
+      if (data.publicationStatus === 'published' && contentChanged) {
+        return json({ error: 'Save product changes first, then verify and publish the listing.' }, 400);
+      }
+      if (data.publicationStatus === 'published' && !detailsVerified) {
+        return json({ error: 'Verify the product details before publishing.' }, 400);
+      }
+      const publicationStatus = contentChanged || !detailsVerified
+        ? 'draft'
+        : data.publicationStatus ?? existingRow.publication_status;
+      if (publicationStatus === 'published' && !detailsVerified) {
+        return json({ error: 'Verify the product details before publishing.' }, 400);
+      }
+      assignments.push('publication_status = ?', 'details_verified = ?', 'price_verified = ?');
+      values.push(
+        publicationStatus,
+        detailsVerified ? 1 : 0,
+        !contentChanged && detailsVerified && Number(data.priceInr ?? existingRow.price_inr) > 0 ? 1 : 0,
+      );
       const now = isoNow();
       assignments.push('updated_at = ?');
       values.push(now, productDetail[1]);
@@ -741,7 +914,11 @@ async function routeApi(context: { request: Request; env: Env }): Promise<Respon
       operations.push(bound(env.DB, auditStatement(user!, 'PRODUCT_UPDATED', 'product', productDetail[1], { fields: Object.keys(data) }, now)));
       const results = await env.DB.batch(operations);
       if (!results[0]?.meta.changes) return json({ error: 'Product not found.' }, 404);
-      return json({ message: 'Product updated.' });
+      return json({
+        message: contentChanged ? 'Product updated and returned to draft for re-verification.' : 'Product updated.',
+        publicationStatus,
+        detailsVerified,
+      });
     }
     if (productDetail && method === 'DELETE') {
       const denied = requireAdmin(user);
@@ -843,11 +1020,17 @@ async function routeApi(context: { request: Request; env: Env }): Promise<Respon
       if (!body.ok) return json({ error: 'Invalid request body.' }, 400);
       const parsed = updateInventoryStatusSchema.safeParse(body.value);
       if (!parsed.success) return validationError(parsed.error);
-      const unit = await first<{ id: string; status: ApiInventoryUnit['status'] }>(
-        env.DB, 'SELECT id, status FROM inventory_units WHERE id = ? AND deleted_at IS NULL', [inventoryStatus[1]],
+      const unit = await first<{ id: string; status: 'available' | 'reserved' | 'sold' | 'retired'; inspection_passed: number }>(
+        env.DB,
+        `SELECT id, status, COALESCE(json_extract(inspection_json, '$.overallPass'), 0) AS inspection_passed
+         FROM inventory_units WHERE id = ? AND deleted_at IS NULL`,
+        [inventoryStatus[1]],
       );
       if (!unit) return json({ error: 'Inventory unit not found.' }, 404);
       if (parsed.data.status === unit.status) return json({ id: unit.id, status: unit.status });
+      if (parsed.data.status === 'sold') {
+        return json({ error: 'Use the sale endpoint to record a sale.' }, 400);
+      }
       if (unit.status === 'reserved') {
         return json({ error: 'Use the reservation or sale endpoint to change reserved stock.' }, 400);
       }
@@ -856,6 +1039,9 @@ async function routeApi(context: { request: Request; env: Env }): Promise<Respon
       }
       if (!canTransitionInventoryStatus(unit.status, parsed.data.status)) {
         return json({ error: `Invalid inventory transition: ${unit.status} -> ${parsed.data.status}.` }, 400);
+      }
+      if (parsed.data.status === 'available' && unit.inspection_passed !== 1) {
+        return json({ error: 'A passed inspection is required before stock can be made available.' }, 409);
       }
       const now = isoNow();
       const operationId = uuid();
@@ -953,19 +1139,25 @@ async function routeApi(context: { request: Request; env: Env }): Promise<Respon
       const parsed = createReservationSchema.safeParse(body.value);
       if (!parsed.success) return validationError(parsed.error);
       const data = parsed.data;
-      const unit = await first<{ id: string; status: string }>(
-        env.DB, 'SELECT id, status FROM inventory_units WHERE id = ? AND deleted_at IS NULL', [data.inventoryUnitId],
+      const now = isoNow();
+      await expireOverdueReservation(env.DB, user!, data.inventoryUnitId, now);
+      const unit = await first<{ id: string; status: string; inspection_passed: number }>(
+        env.DB,
+        `SELECT id, status, COALESCE(json_extract(inspection_json, '$.overallPass'), 0) AS inspection_passed
+         FROM inventory_units WHERE id = ? AND deleted_at IS NULL`,
+        [data.inventoryUnitId],
       );
       if (!unit) return json({ error: 'Inventory unit not found.' }, 404);
       if (unit.status !== 'available') return json({ error: 'Unit is not available for reservation.' }, 409);
+      if (unit.inspection_passed !== 1) return json({ error: 'A passed inspection is required before reserving this unit.' }, 409);
       const customer = await resolveCustomer(env.DB, data);
       const id = uuid();
       const operationId = uuid();
-      const now = isoNow();
       const expiresAt = new Date(Date.now() + data.durationMinutes * 60_000).toISOString();
       const operations = [
         statement(env.DB, `UPDATE inventory_units SET status = 'reserved', operation_id = ?, updated_at = ?
-          WHERE id = ? AND status = 'available' AND deleted_at IS NULL`,
+          WHERE id = ? AND status = 'available' AND deleted_at IS NULL
+          AND json_extract(inspection_json, '$.overallPass') = 1`,
         [operationId, now, data.inventoryUnitId]),
         ...(customer.create ? [statement(env.DB, `INSERT INTO customers (
           id, name, phone, email, notes, created_at, updated_at
@@ -1034,16 +1226,8 @@ async function routeApi(context: { request: Request; env: Env }): Promise<Respon
       const denied = requireAdmin(user);
       if (denied) return denied;
       const now = isoNow();
-      const results = await env.DB.batch([
-        statement(env.DB, `UPDATE reservations SET status = 'expired', updated_at = ?
-          WHERE status IN ('pending', 'active') AND expires_at <= ?`, [now, now]),
-        statement(env.DB, `UPDATE inventory_units SET status = 'available', operation_id = ?, updated_at = ?
-          WHERE status = 'reserved' AND deleted_at IS NULL
-          AND NOT EXISTS (SELECT 1 FROM reservations WHERE inventory_unit_id = inventory_units.id AND status IN ('pending', 'active'))
-          AND EXISTS (SELECT 1 FROM reservations WHERE inventory_unit_id = inventory_units.id AND status = 'expired')`,
-        [uuid(), now]),
-      ]);
-      return json({ expired: Number(results[0]?.meta.changes || 0) });
+      const expired = await expireReservations(env.DB, user!, now);
+      return json({ expired });
     }
 
     if (path === '/sales' && method === 'GET') {
@@ -1069,28 +1253,40 @@ async function routeApi(context: { request: Request; env: Env }): Promise<Respon
       const parsed = createSaleSchema.safeParse(body.value);
       if (!parsed.success) return validationError(parsed.error);
       const data = parsed.data;
-      const unit = await first<{ id: string; status: string; sale_price_inr: number | null }>(
-        env.DB, 'SELECT id, status, sale_price_inr FROM inventory_units WHERE id = ? AND deleted_at IS NULL', [data.inventoryUnitId],
+      const now = isoNow();
+      const expiredReservation = await expireOverdueReservation(env.DB, user!, data.inventoryUnitId, now);
+      if (expiredReservation) {
+        return json({ error: 'The reservation expired and the unit was released. Refresh inventory before recording a sale.' }, 409);
+      }
+      const unit = await first<{ id: string; status: string; sale_price_inr: number | null; inspection_passed: number }>(
+        env.DB,
+        `SELECT id, status, sale_price_inr, COALESCE(json_extract(inspection_json, '$.overallPass'), 0) AS inspection_passed
+         FROM inventory_units WHERE id = ? AND deleted_at IS NULL`,
+        [data.inventoryUnitId],
       );
       if (!unit) return json({ error: 'Inventory unit not found.' }, 404);
       if (unit.status === 'sold') return json({ error: 'This unit has already been sold.' }, 409);
       if (unit.status === 'retired') return json({ error: 'This unit is no longer available.' }, 400);
+      if (unit.inspection_passed !== 1) return json({ error: 'A passed inspection is required before selling this unit.' }, 409);
+      if (unit.status === 'available' && data.reservationId) {
+        return json({ error: 'The supplied reservation does not match available stock.' }, 400);
+      }
       if (unit.status === 'reserved') {
         if (!data.reservationId) return json({ error: 'Reservation ID required for reserved units.' }, 400);
         const reservation = await first<{ id: string }>(env.DB, `
           SELECT id FROM reservations
-          WHERE id = ? AND inventory_unit_id = ? AND status IN ('pending', 'active')
-        `, [data.reservationId, unit.id]);
+          WHERE id = ? AND inventory_unit_id = ? AND status IN ('pending', 'active') AND expires_at > ?
+        `, [data.reservationId, unit.id, now]);
         if (!reservation) return json({ error: 'Reservation does not match this unit.' }, 400);
       }
       const customer = await resolveCustomer(env.DB, data);
       const saleId = uuid();
       const operationId = uuid();
-      const now = isoNow();
       const operations = [
         statement(env.DB, `UPDATE inventory_units
           SET status = 'sold', sale_price_inr = ?, operation_id = ?, updated_at = ?
           WHERE id = ? AND status = ? AND deleted_at IS NULL
+          AND json_extract(inspection_json, '$.overallPass') = 1
           AND (? != 'reserved' OR EXISTS (
             SELECT 1 FROM reservations
             WHERE id = ? AND inventory_unit_id = ? AND status IN ('pending', 'active')

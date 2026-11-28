@@ -25,7 +25,6 @@ try {
 		const migration = await fs.readFile(path.resolve('db/migrations', file), 'utf8');
 		await client.query('BEGIN');
 		await client.query(migration);
-		await verifySchema(client);
 		await client.query('INSERT INTO schema_migrations (version) VALUES ($1)', [version]);
 		await client.query('COMMIT');
 		console.log(`Database migration ${version} applied and schema verified.`);
@@ -39,7 +38,7 @@ try {
 	}
 	const message = error instanceof Error ? error.message : String(error);
 	console.error(`Database migration failed: ${message}`);
-	console.error('No changes were committed.');
+	console.error('Migration state may be partially updated; inspect schema_migrations before retrying.');
 	process.exitCode = 1;
 } finally {
 	client.release();

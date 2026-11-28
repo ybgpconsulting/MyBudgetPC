@@ -13,6 +13,20 @@ export function generateAuthSecret() {
   return crypto.randomBytes(48).toString('base64url');
 }
 
+export function getSalesSecretAction({
+  salesEmail = '',
+  salesPassword = '',
+  revokeSalesAccess = false,
+} = {}) {
+  if (revokeSalesAccess && (salesEmail || salesPassword)) {
+    throw new Error('Do not provide sales credentials when --revoke-sales is used.');
+  }
+  if ((salesEmail && !salesPassword) || (!salesEmail && salesPassword)) {
+    throw new Error('Both MBPC_SALES_EMAIL and MBPC_SALES_PASSWORD must be provided together if sales access is enabled.');
+  }
+  return revokeSalesAccess ? 'revoke' : salesEmail ? 'set' : 'keep';
+}
+
 /**
  * @param {{
  *   authSecret?: string;
@@ -20,6 +34,7 @@ export function generateAuthSecret() {
  *   adminPassword?: string;
  *   salesEmail?: string;
  *   salesPassword?: string;
+ *   revokeSalesAccess?: boolean;
  * }} [inputs]
  */
 export function validateSecretInputs({
@@ -28,6 +43,7 @@ export function validateSecretInputs({
   adminPassword = '',
   salesEmail = '',
   salesPassword = '',
+  revokeSalesAccess = false,
 } = {}) {
   const errors = [];
   if (!authSecret || authSecret.length < 32) {
@@ -45,8 +61,10 @@ export function validateSecretInputs({
   if (salesPassword && salesPassword.length < 12) {
     errors.push('MBPC_SALES_PASSWORD must be at least 12 characters long.');
   }
-  if ((salesEmail && !salesPassword) || (!salesEmail && salesPassword)) {
-    errors.push('Both MBPC_SALES_EMAIL and MBPC_SALES_PASSWORD must be provided together if sales access is enabled.');
+  try {
+    getSalesSecretAction({ salesEmail, salesPassword, revokeSalesAccess });
+  } catch (error) {
+    errors.push(error.message);
   }
   return errors;
 }
@@ -66,6 +84,25 @@ export function putSecret(key, value) {
 
     child.stdin.write(`${value}\n`);
     child.stdin.end();
+  });
+}
+
+export function deleteSecret(key) {
+  if (!input.isTTY || !output.isTTY || process.env.CI) {
+    return Promise.reject(new Error('Sales-secret revocation requires an interactive terminal for Wrangler confirmation.'));
+  }
+
+  return new Promise((resolvePromise, rejectPromise) => {
+    const child = spawn(process.execPath, [wranglerBin, 'versions', 'secret', 'delete', key], {
+      stdio: 'inherit',
+      cwd: projectRoot,
+    });
+
+    child.on('error', rejectPromise);
+    child.on('close', (code) => {
+      if (code === 0) resolvePromise();
+      else rejectPromise(new Error(`Failed to stage deletion of Cloudflare secret ${key} (exit code ${code}).`));
+    });
   });
 }
 
@@ -135,6 +172,28 @@ function promptSecret(label) {
 async function main() {
   console.info('Configuring Cloudflare Worker authentication secrets for My Budget PC...');
 
+  const revokeSalesAccess = process.argv.includes('--revoke-sales');
+  let salesEmail = process.env.MBPC_SALES_EMAIL?.trim() || '';
+  let salesPassword = process.env.MBPC_SALES_PASSWORD || '';
+  let salesAction;
+  try {
+    salesAction = getSalesSecretAction({
+      salesEmail,
+      salesPassword,
+      revokeSalesAccess,
+    });
+  } catch (error) {
+    console.error(`Validation failed: ${error.message}`);
+    process.exitCode = 1;
+    return;
+  }
+  if (salesAction === 'revoke') {
+    await deleteSecret('MBPC_SALES_EMAIL');
+    await deleteSecret('MBPC_SALES_PASSWORD');
+    console.info('If Wrangler confirmed both deletions, deploy the created Worker version before considering sales access revoked.');
+    return;
+  }
+
   let authSecret = process.env.MBPC_AUTH_SECRET?.trim() || '';
   if (!authSecret) {
     authSecret = generateAuthSecret();
@@ -143,8 +202,6 @@ async function main() {
 
   let adminEmail = process.env.MBPC_ADMIN_EMAIL?.trim() || '';
   let adminPassword = process.env.MBPC_ADMIN_PASSWORD || '';
-  let salesEmail = process.env.MBPC_SALES_EMAIL?.trim() || '';
-  let salesPassword = process.env.MBPC_SALES_PASSWORD || '';
 
   if (!adminEmail && input.isTTY) {
     const rl = readline.createInterface({ input, output });
@@ -190,9 +247,11 @@ async function main() {
   await putSecret('MBPC_ADMIN_EMAIL', adminEmail);
   await putSecret('MBPC_ADMIN_PASSWORD', adminPassword);
 
-  if (salesEmail && salesPassword) {
+  if (salesAction === 'set') {
     await putSecret('MBPC_SALES_EMAIL', salesEmail);
     await putSecret('MBPC_SALES_PASSWORD', salesPassword);
+  } else {
+    console.warn('Sales credentials were omitted; existing Worker sales secrets are unchanged. Use --revoke-sales to stage their removal.');
   }
 
   console.info('All authentication secrets successfully registered in Cloudflare.');

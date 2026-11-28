@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownUp, ArrowLeft, ArrowRight, BadgeCheck, Check, ChevronDown, Cpu, HardDrive,
-  Laptop, MapPin, Monitor, Mouse, PackageCheck, Phone, Plus, Search, ShieldCheck,
+  Laptop, Mail, MapPin, Monitor, Mouse, PackageCheck, Phone, Plus, Search, ShieldCheck,
   ShoppingBag, SlidersHorizontal, Sparkles, Trash2, Truck, X, Zap,
 } from 'lucide-react';
 import { useInventory } from '../../context/InventoryContext';
@@ -39,12 +39,16 @@ function availableQuantity(product: PhoneItem): number {
 
 function ProductImage({ product, className = '' }: { product: PhoneItem; className?: string }) {
   const [failed, setFailed] = useState(false);
-  const image = !failed ? resolveImageUrl(product.images[0] || '') : '/product-placeholder.svg';
+  const imageUrl = product.images[0] || '';
+  const image = !failed ? resolveImageUrl(imageUrl) : '/product-placeholder.svg';
+  const illustrative = !imageUrl || imageUrl.includes('/product-images/') || imageUrl.includes('product-placeholder');
 
   return (
     <img
       src={image || '/product-placeholder.svg'}
-      alt={`${product.brand} ${product.model}`}
+      alt={illustrative
+        ? `${product.brand} ${product.model} representative illustration, not a photo of a specific unit`
+        : `${product.brand} ${product.model} product image`}
       className={className}
       loading="lazy"
       onError={() => setFailed(true)}
@@ -485,6 +489,22 @@ export const Storefront: React.FC = () => {
 
   const renderProductDetail = () => {
     if (!selectedProduct) {
+      if (loading) {
+        return <div className="mbpc-loading" role="status"><span className="mbpc-spinner" />Loading product listing…</div>;
+      }
+      if (apiError) {
+        return (
+          <section className="mbpc-empty-state" aria-live="polite">
+            <PackageCheck size={38} aria-hidden="true" />
+            <h1>Catalogue temporarily unavailable</h1>
+            <p role="alert">We could not load current product listings. Please try again in a moment.</p>
+            <div className="mbpc-empty-actions">
+              <button type="button" className="mbpc-button mbpc-button-primary" onClick={refreshPhones}>Try again</button>
+              <button type="button" className="mbpc-button mbpc-button-secondary" onClick={() => navigateCatalog()}>Back to catalogue</button>
+            </div>
+          </section>
+        );
+      }
       return (
         <section className="mbpc-empty-state">
           <PackageCheck size={38} aria-hidden="true" />
@@ -505,7 +525,6 @@ export const Storefront: React.FC = () => {
       ['Storage drive', selectedProduct.storage],
       ['Display size', selectedProduct.screenSize],
       ['Condition grade', getConditionGradeLabel(selectedProduct.condition)],
-      ['Hardware testing', 'Multi-point certified & diagnostics passed'],
     ].filter((entry): entry is [string, string] => Boolean(entry[1]));
     return (
       <>
@@ -745,7 +764,7 @@ export const Storefront: React.FC = () => {
                   : <>Refurbished tech.<br /><span>Engineered for performance.</span></>}</h1>
                 <p>{isDemoCatalog
                   ? 'Explore 72 genuine manufacturer models across six categories. Product-family specifications may vary by exact SKU; configurations, condition, estimates and quantities are illustrative, not inventory.'
-                  : 'Browse rigorously inspected laptops, desktops, components and peripherals. Compare transparent condition grades and verified specs, then enquire directly with our store team on WhatsApp.'}</p>
+                  : 'Browse current listings, then confirm the exact configuration, condition, price and availability with the store before purchase.'}</p>
                 <div className="mbpc-hero-actions">
                   <button type="button" className="mbpc-button mbpc-button-light" onClick={() => navigateCatalog()}>
                     {isDemoCatalog ? 'Browse demo products' : 'Explore the catalogue'} <ArrowRight size={17} />
@@ -761,9 +780,9 @@ export const Storefront: React.FC = () => {
                     </>
                   ) : (
                     <>
-                      <span><BadgeCheck size={13} /> 40-Point Diagnostics</span>
-                      <span><Zap size={13} /> Verified Thermals & Battery</span>
-                      <span><Check size={13} /> Honest Grading</span>
+                      <span><BadgeCheck size={13} /> Current listings</span>
+                      <span><Zap size={13} /> Store-confirmed details</span>
+                      <span><Check size={13} /> Availability to confirm</span>
                     </>
                   )}
                 </div>
@@ -773,15 +792,15 @@ export const Storefront: React.FC = () => {
                 <div className="mbpc-hero-floating-badge">
                   <span className="mbpc-pulse-dot" />
                   <div>
-                    <strong>{isDemoCatalog ? 'Representative artwork' : 'Verified Hardware'}</strong>
-                    <small>{isDemoCatalog ? 'Preview image only' : 'Tested & ready for dispatch'}</small>
+                    <strong>Representative image</strong>
+                    <small>Illustrative artwork, not a specific unit</small>
                   </div>
                 </div>
                 <div className="mbpc-hero-art-caption"><span>MY BUDGET PC</span><strong>Build around what matters.</strong></div>
               </div>
               <div className="mbpc-hero-footnote">{isDemoCatalog
                 ? 'Manufacturer model names are genuine; all listing and inventory details are illustrative.'
-                : 'Product information and pricing are confirmed directly with the store.'}</div>
+                : 'Confirm exact configuration, condition, pricing and availability directly with the store.'}</div>
             </section>
 
             <section className="mbpc-trust-row" aria-label="Shopping information">
@@ -849,6 +868,9 @@ export const Storefront: React.FC = () => {
             <strong>Contact & visit</strong>
             {SITE_CONFIG.callingNumber && (
               <a href={`tel:${SITE_CONFIG.callingNumber}`}><Phone size={15} aria-hidden="true" />{SITE_CONFIG.displayPhone}</a>
+            )}
+            {SITE_CONFIG.email && (
+              <a href={`mailto:${SITE_CONFIG.email}`}><Mail size={15} aria-hidden="true" />{SITE_CONFIG.email}</a>
             )}
             {publicStoreLocation && (
               <span><MapPin size={15} aria-hidden="true" />{publicStoreLocation}</span>

@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import { pool } from '../db';
+import { credentialVersionMatches } from '../utils/credentialVersion';
 
 const jwtSecret = process.env.JWT_SECRET;
 if (!jwtSecret || Buffer.byteLength(jwtSecret, 'utf8') < 32) {
@@ -30,16 +31,26 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
     return res.status(401).json({ error: 'Authentication required.' });
   }
   try {
-    const payload = jwt.verify(header.slice(7), jwtSecret) as jwt.JwtPayload & AuthUser;
-    if (!payload.sub) {
+    const payload = jwt.verify(header.slice(7), jwtSecret) as jwt.JwtPayload & AuthUser & {
+      credentialVersion?: string;
+    };
+    if (!payload.sub || !payload.credentialVersion) {
       return res.status(401).json({ error: 'Invalid token.' });
     }
     const { rows } = await pool.query(
-      'SELECT id, email, role, name FROM users WHERE id = $1 AND disabled_at IS NULL',
+      'SELECT id, email, role, name, password_hash FROM users WHERE id = $1 AND disabled_at IS NULL',
       [payload.sub]
     );
-    if (rows.length === 0) return res.status(401).json({ error: 'Invalid or expired session.' });
-    (req as AuthenticatedRequest).user = rows[0];
+    const user = rows[0];
+    if (!user || !credentialVersionMatches(payload.credentialVersion, user.password_hash, jwtSecret)) {
+      return res.status(401).json({ error: 'Invalid or expired session.' });
+    }
+    (req as AuthenticatedRequest).user = {
+      id: user.id,
+      email: user.email,
+      role: user.role,
+      name: user.name,
+    };
     next();
   } catch {
     return res.status(401).json({ error: 'Invalid or expired session.' });

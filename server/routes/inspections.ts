@@ -51,7 +51,7 @@ router.post('/', authenticate, authorize('admin', 'sales'), validate(createInspe
       d.sensorsOk && d.buttonsOk && d.networkOk && d.wifiOk && d.bluetoothOk;
 
     const result = await withTransaction(async (client) => {
-      const { rows: units } = await client.query('SELECT id FROM inventory_units WHERE id = $1 FOR UPDATE', [d.inventoryUnitId]);
+      const { rows: units } = await client.query('SELECT id FROM inventory_units WHERE id = $1 AND deleted_at IS NULL FOR UPDATE', [d.inventoryUnitId]);
       if (units.length === 0) throw new Error('UNIT_NOT_FOUND');
       const { rows } = await client.query(
         `INSERT INTO device_inspections
@@ -69,7 +69,7 @@ router.post('/', authenticate, authorize('admin', 'sales'), validate(createInspe
 
     // Store summary on inventory unit inspection field
       await client.query(
-        `UPDATE inventory_units SET inspection = $1, updated_at = now() WHERE id = $2`,
+        `UPDATE inventory_units SET inspection = $1, updated_at = now() WHERE id = $2 AND deleted_at IS NULL`,
         [JSON.stringify({
         overallPass,
         checkedAt: new Date().toISOString(),
@@ -103,6 +103,7 @@ router.get('/:unitId/public', async (req: Request, res: Response) => {
               di.created_at, u.name as inspector_name
        FROM device_inspections di
        LEFT JOIN users u ON u.id = di.inspected_by
+       JOIN inventory_units iu ON iu.id = di.inventory_unit_id AND iu.deleted_at IS NULL
        WHERE di.inventory_unit_id = $1
        ORDER BY di.created_at DESC LIMIT 1`,
       [unitId]

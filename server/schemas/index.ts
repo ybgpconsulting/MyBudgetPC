@@ -24,8 +24,10 @@ export const createProductSchema = z.object({
   originalMsp: z.number().int().min(0).optional(),
   billAvailable: z.boolean().default(false),
   billAmount: z.number().int().min(0).optional(),
-  conditionGrade: z.enum(['A+', 'A', 'B', 'C']).default('A+'),
+  conditionGrade: z.enum(['Unverified', 'A+', 'A', 'B', 'C']).default('Unverified'),
   conditionDescription: z.string().default(''),
+  publicationStatus: z.enum(['draft', 'published']).default('draft'),
+  detailsVerified: z.boolean().default(false),
   batteryHealth: z.number().int().min(0).max(100).optional(),
   screenSize: z.string().optional(),
   ram: z.string().optional(),
@@ -62,7 +64,7 @@ export const updateProductSchema = createProductSchema.partial();
 // ============================================================
 
 export const createInventoryUnitSchema = z.object({
-  productId: z.string().uuid(),
+  productId: z.string().trim().min(1, 'Product ID is required'),
   stockTag: z.string().min(1, 'Stock tag is required'),
   imei: z.string().length(15, 'IMEI must be exactly 15 digits').optional(),
   salePriceInr: z.number().int().min(0).optional(),

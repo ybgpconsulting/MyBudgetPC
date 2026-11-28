@@ -22,7 +22,7 @@ import {
   Upload
 } from 'lucide-react';
 import { useInventory } from '../../context/InventoryContext';
-import { PhoneItem, ConditionGrade, StockStatus, ProductCategory } from '../../types';
+import { PhoneItem, ConditionGrade, StockStatus, ProductCategory, ApiInventoryUnit, InspectionInput } from '../../types';
 import { formatINR } from '../../config/siteConfig';
 import { useAuth } from '../../context/AuthContext';
 import { api } from '../../api/client';
@@ -37,10 +37,12 @@ const PRESET_BRANDS = [
 ];
 
 export const AdminDashboard: React.FC = () => {
-  const { logout } = useAuth();
+  const { logout, user } = useAuth();
   const {
     phones,
     addPhone,
+    addInventoryUnit,
+    recordInspection,
     updatePhone,
     deleteInventoryUnit,
     resetToDefaultStock,
@@ -55,10 +57,29 @@ export const AdminDashboard: React.FC = () => {
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
-  const [statusFilter, setStatusFilter] = useState<'All' | 'Available' | 'Booked' | 'Sold Out'>('All');
+  const [statusFilter, setStatusFilter] = useState<'All' | 'Available' | 'Booked' | 'Sold Out' | 'Retired' | 'Unavailable'>('All');
   const [showAddModal, setShowAddModal] = useState(false);
   const [editingPhone, setEditingPhone] = useState<PhoneItem | null>(null);
   const [customerAction, setCustomerAction] = useState<{ item: PhoneItem; action: 'reserve' | 'sell' } | null>(null);
+  const [inspectionUnit, setInspectionUnit] = useState<ApiInventoryUnit | null>(null);
+  const [inspectionForm, setInspectionForm] = useState<InspectionInput>({
+    displayOk: false,
+    touchOk: false,
+    batteryOk: false,
+    camerasOk: false,
+    speakersOk: false,
+    microphoneOk: false,
+    chargingOk: false,
+    biometricOk: false,
+    sensorsOk: false,
+    buttonsOk: false,
+    networkOk: false,
+    wifiOk: false,
+    bluetoothOk: false,
+    physicalCondition: '',
+    replacedParts: '',
+    technicianNotes: '',
+  });
   const [showBulkModal, setShowBulkModal] = useState(false);
   const [bulkBusy, setBulkBusy] = useState(false);
   const [bulkResult, setBulkResult] = useState<{ imported: number; errors: string[] } | null>(null);
@@ -82,7 +103,9 @@ export const AdminDashboard: React.FC = () => {
     billAmount: '' as string | number, // Optional original invoice amount
     priceDrop: false,
     featured: false,
-    status: 'Available' as StockStatus,
+    status: 'Unavailable' as StockStatus,
+    publicationStatus: 'draft' as 'draft' | 'published',
+    detailsVerified: false,
     bookingCustomerName: '',
     bookingCustomerPhone: '',
     bookingCustomerNote: '',
@@ -101,6 +124,8 @@ export const AdminDashboard: React.FC = () => {
   });
 
   const [notification, setNotification] = useState<string | null>(null);
+  const [unitStockTag, setUnitStockTag] = useState('');
+  const [unitSalePrice, setUnitSalePrice] = useState('');
   const normalizeCondition = (condition: ConditionGrade): ConditionGrade => ({
     'Like New (Flawless)': 'A+',
     'Excellent (9.5/10)': 'A',
@@ -124,6 +149,37 @@ export const AdminDashboard: React.FC = () => {
     }
     setShowAddModal(false);
     setCustomerAction(null);
+  };
+
+  const handleAddInventoryUnit = async () => {
+    if (!editingPhone || !unitStockTag.trim()) {
+      showToast('Enter a unique stock tag before adding a physical unit.');
+      return;
+    }
+    const parsedPrice = unitSalePrice.trim() === '' ? undefined : Number(unitSalePrice);
+    if (parsedPrice !== undefined && (!Number.isInteger(parsedPrice) || parsedPrice < 0)) {
+      showToast('Enter a valid non-negative unit price.');
+      return;
+    }
+    try {
+      await addInventoryUnit(editingPhone.id, unitStockTag.trim(), parsedPrice);
+      setUnitStockTag('');
+      showToast('Physical unit added. It remains unavailable until a passed inspection is recorded.');
+    } catch (error) {
+      showToast(`Could not add unit: ${error instanceof Error ? error.message : 'Operation failed'}`);
+    }
+  };
+
+  const handleRecordInspection = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!inspectionUnit?.id) return;
+    try {
+      await recordInspection(inspectionUnit.id, inspectionForm);
+      setInspectionUnit(null);
+      showToast('Inspection recorded. Availability is updated from the inspection result.');
+    } catch (error) {
+      showToast(`Could not record inspection: ${error instanceof Error ? error.message : 'Operation failed'}`);
+    }
   };
 
   // Financial & Operational Metrics for Admin
@@ -173,7 +229,9 @@ export const AdminDashboard: React.FC = () => {
       billAmount: '',
       priceDrop: false,
       featured: false,
-      status: 'Available',
+      status: 'Unavailable',
+      publicationStatus: 'draft',
+      detailsVerified: false,
       imageUrl: '',
       additionalImageUrl: '',
       originalBox: false,
@@ -188,6 +246,8 @@ export const AdminDashboard: React.FC = () => {
       warrantyApplicable: false,
     });
     setEditingPhone(null);
+    setUnitStockTag('');
+    setUnitSalePrice('');
     setShowAddModal(true);
   };
 
@@ -212,6 +272,8 @@ export const AdminDashboard: React.FC = () => {
       priceDrop: !!phone.priceDrop,
       featured: !!phone.featured,
       status: phone.status,
+      publicationStatus: phone.publicationStatus || 'draft',
+      detailsVerified: phone.detailsVerified || false,
       bookingCustomerName: phone.bookingCustomer?.name || '',
       bookingCustomerPhone: phone.bookingCustomer?.phone || '',
       bookingCustomerNote: phone.bookingCustomer?.note || '',
@@ -227,6 +289,8 @@ export const AdminDashboard: React.FC = () => {
       processor: phone.processor || '',
       warrantyApplicable: !!phone.inBox.warrantyApplicable,
     });
+    setUnitStockTag('');
+    setUnitSalePrice(String(phone.price || ''));
     setShowAddModal(true);
   };
 
@@ -279,6 +343,8 @@ export const AdminDashboard: React.FC = () => {
           priceDrop: formData.priceDrop,
           featured: formData.featured,
           status: formData.status,
+          publicationStatus: formData.publicationStatus,
+          detailsVerified: formData.detailsVerified,
           bookingCustomer,
           images: imagesArray.length > 0 ? imagesArray : editingPhone.images,
           stockTag: formData.stockTag,
@@ -294,8 +360,15 @@ export const AdminDashboard: React.FC = () => {
             , warrantyApplicable: formData.warrantyApplicable
           }
         };
-        await updatePhone(updated);
-        showToast(`Updated ${formData.model} successfully`);
+        const result = await updatePhone(updated);
+        setFormData(previous => ({
+          ...previous,
+          publicationStatus: result.publicationStatus,
+          detailsVerified: result.detailsVerified,
+        }));
+        showToast(result.publicationStatus === 'draft' && result.detailsVerified === false
+          ? `Saved ${formData.model}. The listing is a draft and must be re-verified before publishing.`
+          : `Updated ${formData.model} successfully`);
       } else {
         await addPhone({
           category: formData.category,
@@ -315,6 +388,8 @@ export const AdminDashboard: React.FC = () => {
           priceDrop: formData.priceDrop,
           featured: formData.featured,
           status: formData.status,
+          publicationStatus: formData.publicationStatus,
+          detailsVerified: formData.detailsVerified,
           bookingCustomer,
           images: imagesArray,
           stockTag: formData.stockTag || `MBPC-${Date.now().toString().slice(-6)}`,
@@ -331,7 +406,7 @@ export const AdminDashboard: React.FC = () => {
           },
           inspectionPassed: []
         });
-        showToast(`Added ${formData.brand} ${formData.model} to master stock!`);
+        showToast(`Added ${formData.brand} ${formData.model} as a draft product. Add verified stock separately.`);
       }
 
       setShowAddModal(false);
@@ -400,21 +475,23 @@ export const AdminDashboard: React.FC = () => {
           const category = mapStoreCategory(categoryRaw, model, brand, displayFeatures);
 
           let conditionRaw = String(row.Condition || '').trim();
-          if (/A\+{1,3}/i.test(conditionRaw)) {
+          if (/A\+{2,}/i.test(conditionRaw)) {
+            conditionRaw = 'Unverified';
+          } else if (/A\+/i.test(conditionRaw)) {
             conditionRaw = 'A+';
           }
-          const condition = normalizeCondition(conditionRaw as ConditionGrade);
+          const condition = conditionRaw ? normalizeCondition(conditionRaw as ConditionGrade) : 'Unverified';
 
           const rawPrice = row['Price (INR)'] !== undefined ? row['Price (INR)'] : row.Price;
           const priceValue = String(rawPrice ?? '').trim();
           const price = priceValue === '' ? 0 : Number(priceValue);
 
-          if (!category || !brand || !model || !Number.isFinite(price) || price < 0) {
+          if (!categoryRaw || !brand || !model || !Number.isFinite(price) || price < 0) {
             errors.push(`Row ${rowNumber}: Category, Brand, Model, and a valid non-negative Price (or blank for enquiry) are required.`);
             continue;
           }
-          if (!['A+', 'A', 'B', 'C'].includes(condition)) {
-            errors.push(`Row ${rowNumber}: Condition must be A+, A, B, or C.`);
+          if (!['Unverified', 'A+', 'A', 'B', 'C'].includes(condition)) {
+            errors.push(`Row ${rowNumber}: Condition must be Unverified, A+, A, B, or C.`);
             continue;
           }
           const battery = row.BatteryHealth === '' || row.BatteryHealth === undefined ? undefined : Number(row.BatteryHealth);
@@ -438,12 +515,7 @@ export const AdminDashboard: React.FC = () => {
           if (row.Graphics) features.push(String(row.Graphics));
           if (row.RAM && !features.some(f => f.includes(String(row.RAM)))) features.push(`${row.RAM} RAM`);
           if (row.Storage && !features.some(f => f.includes(String(row.Storage)))) features.push(String(row.Storage));
-          if (features.length === 0) {
-            features.push('Multi-Point Hardware Verified', 'Enterprise Durable Chassis');
-          }
-
-          const conditionDesc = String(row.ConditionDescription || row.Description || '').trim()
-            || (conditionRaw.includes('A+++') ? 'A+++ supplier-listed; physical inspection verified before dispatch.' : 'Tested and certified refurbished hardware.');
+          const conditionDesc = String(row.ConditionDescription || row.Description || '').trim();
 
           try {
             await addPhone({
@@ -461,7 +533,7 @@ export const AdminDashboard: React.FC = () => {
               billAmount: row.BillAmount === '' ? undefined : Number(row.BillAmount),
               featured: parseBoolean(row.Featured),
               priceDrop: parseBoolean(row.PriceDrop),
-              status: 'Available',
+              status: 'Unavailable',
               images: resolvedImages,
               stockTag,
               ram: String(row.RAM || '').trim() || undefined,
@@ -474,12 +546,6 @@ export const AdminDashboard: React.FC = () => {
                 warrantyApplicable: parseBoolean(row.WarrantyApplicable),
               },
               keyFeatures: Array.from(new Set(features)).slice(0, 5),
-              inspectionPassed: [
-                'Display Integrity',
-                'Keyboard & Trackpad',
-                'Thermal & Stress Test',
-                'Port Functionality',
-              ],
             });
             imported += 1;
           } catch (error) {
@@ -645,13 +711,15 @@ export const AdminDashboard: React.FC = () => {
               <div className="flex items-center gap-2 self-end sm:self-auto">
                 <select
                   value={statusFilter}
-                  onChange={e => setStatusFilter(e.target.value as any)}
+                  onChange={e => setStatusFilter(e.target.value as typeof statusFilter)}
                   className="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-700"
                 >
                   <option value="All">All Statuses</option>
                   <option value="Available">Available</option>
                   <option value="Booked">Booked</option>
                   <option value="Sold Out">Sold Out</option>
+                  <option value="Retired">Retired</option>
+                  <option value="Unavailable">Unavailable</option>
                 </select>
                 <span className="text-xs text-slate-500 font-mono">{filteredPhones.length} items</span>
               </div>
@@ -724,7 +792,7 @@ export const AdminDashboard: React.FC = () => {
                                 <span>Bill: Yes</span>
                               </div>
                             ) : (
-                              <span className="text-slate-400 text-[11px]">Bill: No</span>
+                              <span className="text-slate-400 text-[11px]">Bill: Not recorded</span>
                             )}
                           </div>
                         </td>
@@ -732,10 +800,10 @@ export const AdminDashboard: React.FC = () => {
                         <td className="py-3 px-3">
                           <div className="space-y-1 text-[10px] font-bold">
                             <div className={item.inBox.chargerIncluded ? 'text-emerald-700' : 'text-slate-400'}>
-                              Charger: {item.inBox.chargerIncluded ? 'Yes' : 'No'}
+                              Charger: {item.inBox.chargerIncluded ? 'Yes' : 'Not recorded'}
                             </div>
                             <div className={item.inBox.cableIncluded ? 'text-emerald-700' : 'text-slate-400'}>
-                              Cable: {item.inBox.cableIncluded ? 'Yes' : 'No'}
+                              Cable: {item.inBox.cableIncluded ? 'Yes' : 'Not recorded'}
                             </div>
                           </div>
                         </td>
@@ -762,6 +830,36 @@ export const AdminDashboard: React.FC = () => {
 
                         <td className="py-3 px-3 text-right">
                           <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                            {user?.role === 'admin' && item.units?.filter(unit => unit.id).map(unit => (
+                              <button
+                                key={unit.id}
+                                type="button"
+                                onClick={() => {
+                                  setInspectionForm({
+                                    displayOk: false,
+                                    touchOk: false,
+                                    batteryOk: false,
+                                    camerasOk: false,
+                                    speakersOk: false,
+                                    microphoneOk: false,
+                                    chargingOk: false,
+                                    biometricOk: false,
+                                    sensorsOk: false,
+                                    buttonsOk: false,
+                                    networkOk: false,
+                                    wifiOk: false,
+                                    bluetoothOk: false,
+                                    physicalCondition: '',
+                                    replacedParts: '',
+                                    technicianNotes: '',
+                                  });
+                                  setInspectionUnit(unit);
+                                }}
+                                className="px-2 py-1 rounded-lg bg-violet-50 hover:bg-violet-100 text-violet-800 border border-violet-200 font-semibold text-[10px]"
+                              >
+                                Inspect {unit.stockTag || unit.id}
+                              </button>
+                            ))}
                             {item.status === 'Available' && item.inventoryUnitId && (
                               <button
                                 onClick={() => setCustomerAction({ item, action: 'reserve' })}
@@ -813,14 +911,14 @@ export const AdminDashboard: React.FC = () => {
                             </button>
                             <button
                               onClick={async () => {
-                                if (window.confirm(`Permanently delete ${item.brand} ${item.model} (${item.stockTag || 'this unit'})?`)) {
+                                if (window.confirm(`Retire ${item.brand} ${item.model} (${item.stockTag || 'this unit'})? Its inspection and reservation history will be retained.`)) {
                                   await deleteInventoryUnit(item.inventoryUnitId!);
-                                  showToast(`Deleted ${item.model}`);
+                                  showToast(`Retired ${item.model}`);
                                 }
                               }}
                               disabled={!item.inventoryUnitId || item.status === 'Sold Out'}
                               className="p-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 transition-colors cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
-                              title={item.status === 'Sold Out' ? 'Sold stock cannot be deleted' : 'Permanently delete this stock unit'}
+                              title={item.status === 'Sold Out' ? 'Sold stock cannot be retired' : 'Retire this unit and retain its history'}
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -848,7 +946,7 @@ export const AdminDashboard: React.FC = () => {
                 </div>
                 <div className="p-4 rounded-2xl bg-blue-50 border border-blue-200 space-y-2">
                   <p className="text-xs font-bold text-blue-900">Use the supplied template columns</p>
-                  <p className="text-[11px] text-blue-800">Required: Category, Brand, Model, Condition, Price. Add ImageUrl and AdditionalImageUrl for product photos. BatteryHealth may be blank.</p>
+                  <p className="text-[11px] text-blue-800">Required: Category, Brand, Model. Leave Condition and Price blank when unverified. Image URLs are treated as representative until reviewed.</p>
                   <button onClick={downloadBulkTemplate} className="text-xs font-bold text-blue-700 underline cursor-pointer">Download CSV template</button>
                 </div>
                 <input ref={bulkFileRef} type="file" accept=".xlsx,.csv" onChange={handleBulkImport} className="hidden" />
@@ -871,7 +969,7 @@ export const AdminDashboard: React.FC = () => {
                       {editingPhone ? 'Edit Product' : 'Add Product'}
                     </h3>
                     <p className="text-xs text-slate-500">
-                      Add verified product details, optional reference price, and current availability.
+                      Products start as drafts. Physical units and passed inspections are recorded separately.
                     </p>
                   </div>
                   <button
@@ -883,6 +981,40 @@ export const AdminDashboard: React.FC = () => {
                 </div>
 
                 <form onSubmit={handleSubmit} className="space-y-4 text-xs">
+                  {user?.role === 'admin' && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-2xl bg-amber-50 border border-amber-200">
+                      <label className="flex items-start gap-2 font-semibold text-slate-800">
+                        <input
+                          type="checkbox"
+                          checked={formData.detailsVerified}
+                          onChange={event => setFormData({
+                            ...formData,
+                            detailsVerified: event.target.checked,
+                            publicationStatus: event.target.checked ? formData.publicationStatus : 'draft',
+                          })}
+                          className="accent-blue-600 mt-0.5"
+                        />
+                        <span>I verified the listing details, condition, images, and price.</span>
+                      </label>
+                      <label className="space-y-1.5 font-bold text-slate-700">
+                        Listing visibility
+                        <select
+                          value={formData.publicationStatus}
+                          onChange={event => setFormData({
+                            ...formData,
+                            publicationStatus: event.target.value as 'draft' | 'published',
+                          })}
+                          className="w-full p-2.5 rounded-xl bg-white border border-amber-200 text-slate-900"
+                        >
+                          <option value="draft">Draft — hidden from customers</option>
+                          <option value="published" disabled={!formData.detailsVerified}>Published</option>
+                        </select>
+                      </label>
+                      <p className="sm:col-span-2 text-[11px] text-amber-900">
+                        Editing listing details returns it to draft. A physical unit is not available for reservation or sale until it has a passed inspection.
+                      </p>
+                    </div>
+                  )}
 
                   {/* Category & Brand */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1004,6 +1136,7 @@ export const AdminDashboard: React.FC = () => {
                       className="w-full p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-slate-900"
                     >
                       <option value="">Select an observed grade</option>
+                      <option value="Unverified">Unverified — not yet assessed</option>
                       <option value="A+">A+ - Like New</option>
                       <option value="A">A - Excellent</option>
                       <option value="B">B - Very Good</option>
@@ -1014,10 +1147,11 @@ export const AdminDashboard: React.FC = () => {
                   {/* Price, Optional MRP & Status */}
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div className="space-y-1.5">
-                      <label className="font-bold text-slate-700">Counter Sale Price (₹) *</label>
+                      <label className="font-bold text-slate-700">Asking Price (₹, use 0 if unconfirmed)</label>
                       <input
                         type="number"
-                        required
+                        min="0"
+                        step="1"
                         value={formData.price}
                         onChange={e => setFormData({ ...formData, price: Number(e.target.value) })}
                         className="w-full p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-slate-900 font-bold"
@@ -1071,6 +1205,40 @@ export const AdminDashboard: React.FC = () => {
                       </div>
                     </div>
                   </div>
+
+                  {editingPhone && user?.role === 'admin' && (
+                    <section className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
+                      <div>
+                        <h4 className="font-bold text-slate-800">Add a physical inventory unit</h4>
+                        <p className="text-[11px] text-slate-600">This does not mark the unit sellable. A passed inspection is required before reservation or sale.</p>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <input
+                          type="text"
+                          value={unitStockTag}
+                          onChange={event => setUnitStockTag(event.target.value)}
+                          placeholder="Unique unit stock tag"
+                          className="p-2.5 rounded-xl bg-white border border-slate-200 text-slate-900"
+                        />
+                        <input
+                          type="number"
+                          min="0"
+                          step="1"
+                          value={unitSalePrice}
+                          onChange={event => setUnitSalePrice(event.target.value)}
+                          placeholder="Unit price in INR"
+                          className="p-2.5 rounded-xl bg-white border border-slate-200 text-slate-900"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleAddInventoryUnit}
+                          className="px-3 py-2 rounded-xl bg-slate-800 text-white font-bold"
+                        >
+                          Add unit
+                        </button>
+                      </div>
+                    </section>
+                  )}
 
                   {formData.status === 'Booked' && (
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 rounded-2xl bg-amber-50 border border-amber-200">
@@ -1286,6 +1454,71 @@ export const AdminDashboard: React.FC = () => {
               onClose={() => setCustomerAction(null)}
               onSubmit={submitCustomerAction}
             />
+          )}
+
+          {inspectionUnit?.id && (
+            <div className="fixed inset-0 z-[70] bg-slate-950/60 p-4 flex items-center justify-center">
+              <form
+                onSubmit={handleRecordInspection}
+                className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl space-y-4"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="inspection-title"
+              >
+                <div className="flex items-start justify-between gap-4">
+                  <div>
+                    <h2 id="inspection-title" className="text-lg font-black text-slate-900">Inspect {inspectionUnit.stockTag || 'inventory unit'}</h2>
+                    <p className="text-xs text-slate-600">All required checks must pass before this unit can be reserved or sold.</p>
+                  </div>
+                  <button type="button" onClick={() => setInspectionUnit(null)} aria-label="Close inspection form" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100">
+                    <X className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                  {([
+                    ['displayOk', 'Display'],
+                    ['touchOk', 'Touchscreen'],
+                    ['batteryOk', 'Battery'],
+                    ['camerasOk', 'Cameras'],
+                    ['speakersOk', 'Speakers'],
+                    ['microphoneOk', 'Microphone'],
+                    ['chargingOk', 'Charging'],
+                    ['biometricOk', 'Biometrics'],
+                    ['sensorsOk', 'Sensors'],
+                    ['buttonsOk', 'Buttons'],
+                    ['networkOk', 'Mobile network'],
+                    ['wifiOk', 'Wi-Fi'],
+                    ['bluetoothOk', 'Bluetooth'],
+                  ] as const).map(([field, label]) => (
+                    <label key={field} className="flex items-center gap-2 rounded-lg border border-slate-200 p-2 text-sm text-slate-800">
+                      <input
+                        type="checkbox"
+                        checked={inspectionForm[field]}
+                        onChange={event => setInspectionForm(previous => ({ ...previous, [field]: event.target.checked }))}
+                        className="h-4 w-4 accent-violet-600"
+                      />
+                      {label} passed
+                    </label>
+                  ))}
+                </div>
+                <label className="block space-y-1 text-sm font-semibold text-slate-700">
+                  Physical condition
+                  <input value={inspectionForm.physicalCondition} onChange={event => setInspectionForm(previous => ({ ...previous, physicalCondition: event.target.value }))} className="w-full rounded-lg border border-slate-200 p-2" />
+                </label>
+                <label className="block space-y-1 text-sm font-semibold text-slate-700">
+                  Replaced parts
+                  <input value={inspectionForm.replacedParts} onChange={event => setInspectionForm(previous => ({ ...previous, replacedParts: event.target.value }))} className="w-full rounded-lg border border-slate-200 p-2" />
+                </label>
+                <label className="block space-y-1 text-sm font-semibold text-slate-700">
+                  Technician notes
+                  <textarea rows={3} value={inspectionForm.technicianNotes} onChange={event => setInspectionForm(previous => ({ ...previous, technicianNotes: event.target.value }))} className="w-full rounded-lg border border-slate-200 p-2" />
+                </label>
+                <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
+                  <button type="button" onClick={() => setInspectionUnit(null)} className="rounded-lg bg-slate-100 px-4 py-2 font-semibold text-slate-700">Cancel</button>
+                  <button type="submit" className="rounded-lg bg-violet-700 px-4 py-2 font-bold text-white">Save inspection</button>
+                </div>
+              </form>
+            </div>
           )}
 
         </div>

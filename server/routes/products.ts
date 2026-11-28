@@ -12,16 +12,19 @@ const router = Router();
 router.get('/', optionalAuthenticate, async (req: Request, res: Response) => {
   try {
     const params = productFilterSchema.parse(req.query);
-    const conditions: string[] = [];
+    const includeStaffDetails = Boolean(getUser(req));
+    const conditions: string[] = ['p.deleted_at IS NULL'];
     const values: unknown[] = [];
     let idx = 1;
 
+    if (!includeStaffDetails) conditions.push("p.publication_status = 'published' AND p.details_verified = true");
+    const priceExpression = includeStaffDetails ? 'p.price_inr' : 'CASE WHEN p.price_verified THEN p.price_inr ELSE 0 END';
     if (params.category) { conditions.push(`p.category = $${idx++}`); values.push(params.category); }
     if (params.brand) { conditions.push(`p.brand = $${idx++}`); values.push(params.brand); }
     if (params.storage) { conditions.push(`p.storage = $${idx++}`); values.push(params.storage); }
     if (params.condition) { conditions.push(`p.condition_grade = $${idx++}`); values.push(params.condition); }
-    if (params.minPrice !== undefined) { conditions.push(`p.price_inr >= $${idx++}`); values.push(params.minPrice); }
-    if (params.maxPrice !== undefined) { conditions.push(`p.price_inr <= $${idx++}`); values.push(params.maxPrice); }
+    if (params.minPrice !== undefined) { conditions.push(`${priceExpression} >= $${idx++}`); values.push(params.minPrice); }
+    if (params.maxPrice !== undefined) { conditions.push(`${priceExpression} <= $${idx++}`); values.push(params.maxPrice); }
     if (params.minBatteryHealth !== undefined) { conditions.push(`p.battery_health >= $${idx++}`); values.push(params.minBatteryHealth); }
     if (params.featured !== undefined) { conditions.push(`p.featured = $${idx++}`); values.push(params.featured); }
     if (params.priceDrop !== undefined) { conditions.push(`p.price_drop = $${idx++}`); values.push(params.priceDrop); }
@@ -35,12 +38,12 @@ router.get('/', optionalAuthenticate, async (req: Request, res: Response) => {
 
     let havingClause = '';
     if (params.availableOnly) {
-      havingClause = `HAVING COUNT(iu.id) FILTER (WHERE iu.status = 'available') > 0`;
+      havingClause = `HAVING COUNT(iu.id) FILTER (WHERE iu.status = 'available' AND iu.deleted_at IS NULL AND iu.inspection->>'overallPass' = 'true') > 0`;
     }
 
     const sortMap: Record<string, string> = {
-      'price-asc': 'p.price_inr ASC',
-      'price-desc': 'p.price_inr DESC',
+      'price-asc': `${priceExpression} ASC`,
+      'price-desc': `${priceExpression} DESC`,
       'battery-desc': 'p.battery_health DESC NULLS LAST',
       'newest': 'p.created_at DESC',
       'featured': 'p.featured DESC, p.created_at DESC',
@@ -51,9 +54,9 @@ router.get('/', optionalAuthenticate, async (req: Request, res: Response) => {
     const countQuery = `
       SELECT COUNT(DISTINCT p.id)::int as total
       FROM products p
-      LEFT JOIN inventory_units iu ON iu.product_id = p.id
+      LEFT JOIN inventory_units iu ON iu.product_id = p.id AND iu.deleted_at IS NULL
       ${params.availableOnly
-        ? `${where ? `${where} AND` : 'WHERE'} EXISTS (SELECT 1 FROM inventory_units available_unit WHERE available_unit.product_id = p.id AND available_unit.status = 'available')`
+        ? `${where ? `${where} AND` : 'WHERE'} EXISTS (SELECT 1 FROM inventory_units available_unit WHERE available_unit.product_id = p.id AND available_unit.deleted_at IS NULL AND available_unit.status = 'available' AND available_unit.inspection->>'overallPass' = 'true')`
         : where}
     `;
     const countResult = await pool.query(countQuery, values);
@@ -62,11 +65,11 @@ router.get('/', optionalAuthenticate, async (req: Request, res: Response) => {
     const dataQuery = `
       SELECT p.*,
         COUNT(iu.id)::int AS total_units,
-        COUNT(iu.id) FILTER (WHERE iu.status = 'available')::int AS available_units,
+        COUNT(iu.id) FILTER (WHERE iu.status = 'available' AND iu.deleted_at IS NULL AND iu.inspection->>'overallPass' = 'true')::int AS available_units,
         COUNT(iu.id) FILTER (WHERE iu.status = 'reserved')::int AS reserved_units,
         COUNT(iu.id) FILTER (WHERE iu.status = 'sold')::int AS sold_units
       FROM products p
-      LEFT JOIN inventory_units iu ON iu.product_id = p.id
+      LEFT JOIN inventory_units iu ON iu.product_id = p.id AND iu.deleted_at IS NULL
       ${where}
       GROUP BY p.id
       ${havingClause}
@@ -92,18 +95,17 @@ router.get('/', optionalAuthenticate, async (req: Request, res: Response) => {
 
     const unitMap: Record<string, any[]> = {};
     if (productIds.length > 0) {
-      const includeStaffDetails = Boolean(getUser(req));
       const unitFields = includeStaffDetails
         ? 'id, product_id, stock_tag, imei, status, sale_price_inr, inspection, created_at, updated_at'
-        : 'status, sale_price_inr';
+        : 'product_id, status, sale_price_inr, inspection';
       const { rows: units } = await pool.query(
         `SELECT ${unitFields}
-         FROM inventory_units WHERE product_id = ANY($1::uuid[]) ORDER BY created_at`,
+         FROM inventory_units WHERE product_id = ANY($1::uuid[]) AND deleted_at IS NULL ORDER BY created_at`,
         [productIds]
       );
       for (const unit of units) {
         if (!unitMap[unit.product_id]) unitMap[unit.product_id] = [];
-        unitMap[unit.product_id].push(serializeInventoryUnit(unit, includeStaffDetails));
+        unitMap[unit.product_id].push(serializeInventoryUnit(unit, includeStaffDetails, Boolean(rows.find(row => row.id === unit.product_id)?.price_verified)));
       }
     }
 
@@ -117,8 +119,11 @@ router.get('/', optionalAuthenticate, async (req: Request, res: Response) => {
       colorHex: r.color_hex,
       conditionGrade: r.condition_grade,
       conditionDescription: r.condition_description,
+      publicationStatus: r.publication_status,
+      detailsVerified: r.details_verified,
+      priceVerified: includeStaffDetails ? r.price_verified : undefined,
       batteryHealth: r.battery_health,
-      priceInr: r.price_inr,
+      priceInr: includeStaffDetails || r.price_verified ? r.price_inr : 0,
       originalMsp: r.original_msp,
       billAvailable: r.bill_available,
       billAmount: r.bill_amount,
@@ -151,13 +156,15 @@ router.get('/', optionalAuthenticate, async (req: Request, res: Response) => {
 router.get('/:id', optionalAuthenticate, async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
+    const includeStaffDetails = Boolean(getUser(req));
     const { rows } = await pool.query(
       `SELECT p.*,
         COUNT(iu.id)::int AS total_units,
-        COUNT(iu.id) FILTER (WHERE iu.status = 'available')::int AS available_units
+        COUNT(iu.id) FILTER (WHERE iu.status = 'available' AND iu.deleted_at IS NULL AND iu.inspection->>'overallPass' = 'true')::int AS available_units
       FROM products p
-      LEFT JOIN inventory_units iu ON iu.product_id = p.id
-      WHERE p.id = $1
+      LEFT JOIN inventory_units iu ON iu.product_id = p.id AND iu.deleted_at IS NULL
+      WHERE p.id = $1 AND p.deleted_at IS NULL
+        ${includeStaffDetails ? '' : "AND p.publication_status = 'published' AND p.details_verified = true"}
       GROUP BY p.id`,
       [id]
     );
@@ -169,13 +176,12 @@ router.get('/:id', optionalAuthenticate, async (req: Request, res: Response) => 
       `SELECT * FROM product_images WHERE product_id = $1 ORDER BY sort_order`,
       [id]
     );
-    const includeStaffDetails = Boolean(getUser(req));
     const unitFields = includeStaffDetails
       ? 'id, product_id, stock_tag, imei, status, sale_price_inr, inspection, created_at, updated_at'
-      : 'status, sale_price_inr';
+      : 'status, sale_price_inr, inspection';
     const { rows: units } = await pool.query(
       `SELECT ${unitFields}
-       FROM inventory_units WHERE product_id = $1 ORDER BY created_at`, [id]
+       FROM inventory_units WHERE product_id = $1 AND deleted_at IS NULL ORDER BY created_at`, [id]
     );
     const inspections = includeStaffDetails
       ? (await pool.query(
@@ -196,8 +202,11 @@ router.get('/:id', optionalAuthenticate, async (req: Request, res: Response) => 
       colorHex: r.color_hex,
       conditionGrade: r.condition_grade,
       conditionDescription: r.condition_description,
+      publicationStatus: r.publication_status,
+      detailsVerified: r.details_verified,
+      priceVerified: includeStaffDetails ? r.price_verified : undefined,
       batteryHealth: r.battery_health,
-      priceInr: r.price_inr,
+      priceInr: includeStaffDetails || r.price_verified ? r.price_inr : 0,
       originalMsp: r.original_msp,
       billAvailable: r.bill_available,
       billAmount: r.bill_amount,
@@ -210,7 +219,7 @@ router.get('/:id', optionalAuthenticate, async (req: Request, res: Response) => 
       inBox: r.in_box,
       keyFeatures: r.key_features,
       images: images.map((i: any) => ({ url: i.url, altText: i.alt_text, sortOrder: i.sort_order, isPrimary: i.is_primary })),
-      units: units.map((unit: any) => serializeInventoryUnit(unit, includeStaffDetails)),
+      units: units.map((unit: any) => serializeInventoryUnit(unit, includeStaffDetails, Boolean(r.price_verified))),
       dateAdded: r.created_at?.toISOString?.()?.split('T')[0] || '',
       status: r.available_units > 0 ? 'available' : 'sold',
       ...(inspection ? { inspection } : {}),
@@ -227,26 +236,30 @@ router.get('/:id', optionalAuthenticate, async (req: Request, res: Response) => 
 router.post('/', authenticate, authorize('admin', 'sales'), validate(createProductSchema), async (req: Request, res: Response) => {
   try {
     const d = req.body;
+    const user = getUser(req)!;
+    if ((d.publicationStatus === 'published' || d.detailsVerified) && user.role !== 'admin') {
+      return res.status(403).json({ error: 'Only an admin can verify or publish product details.' });
+    }
+    if (d.publicationStatus === 'published' && !d.detailsVerified) {
+      return res.status(400).json({ error: 'Verify the product details before publishing.' });
+    }
     const stockTag = d.stockTag || `CK-${Date.now().toString(36).toUpperCase().slice(-6)}`;
     const productId = await withTransaction(async (client) => {
       const { rows } = await client.query(
         `INSERT INTO products (category, brand, model, storage, colour, color_hex, price_inr, original_msp,
           bill_available, bill_amount, condition_grade, condition_description, battery_health,
-          screen_size, ram, processor, stock_tag, price_drop, featured, in_box, key_features)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
+          screen_size, ram, processor, stock_tag, price_drop, featured, in_box, key_features,
+          publication_status, details_verified, price_verified)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)
          RETURNING id`,
         [d.category, d.brand, d.model, d.storage, d.colour, d.colorHex || null,
          d.priceInr, d.originalMsp || null, d.billAvailable, d.billAmount || null,
          d.conditionGrade, d.conditionDescription, d.batteryHealth || null,
          d.screenSize || null, d.ram || null, d.processor || null,
-         stockTag, d.priceDrop, d.featured, JSON.stringify(d.inBox), d.keyFeatures]
+         stockTag, d.priceDrop, d.featured, JSON.stringify(d.inBox), d.keyFeatures,
+         d.publicationStatus, d.detailsVerified, d.detailsVerified && d.priceInr > 0]
       );
       const product = rows[0];
-      await client.query(
-        `INSERT INTO inventory_units (product_id, stock_tag, status, sale_price_inr, created_by)
-         VALUES ($1, $2, 'available', $3, $4)`,
-        [product.id, `${stockTag}-U1`, d.priceInr, getUser(req)!.id]
-      );
       for (const image of d.images) {
         await client.query(
           `INSERT INTO product_images (product_id, url, alt_text, sort_order, is_primary)
@@ -261,7 +274,8 @@ router.post('/', authenticate, authorize('admin', 'sales'), validate(createProdu
     const { rows: created } = await pool.query(
       `SELECT p.*, COALESCE(json_agg(DISTINCT jsonb_build_object(
          'id', iu.id, 'productId', iu.product_id, 'stockTag', iu.stock_tag, 'status', iu.status,
-         'imei', iu.imei, 'salePriceInr', iu.sale_price_inr, 'inspection', iu.inspection
+         'imei', iu.imei, 'salePriceInr', iu.sale_price_inr, 'inspection', iu.inspection,
+         'inspectionPassed', COALESCE(iu.inspection->>'overallPass', 'false') = 'true'
        )) FILTER (WHERE iu.id IS NOT NULL), '[]') AS units,
        COALESCE(json_agg(DISTINCT jsonb_build_object(
          'url', pi.url, 'altText', pi.alt_text, 'sortOrder', pi.sort_order, 'isPrimary', pi.is_primary
@@ -272,6 +286,8 @@ router.post('/', authenticate, authorize('admin', 'sales'), validate(createProdu
     res.status(201).json({ ...created[0], colorHex: created[0].color_hex, priceInr: created[0].price_inr,
       originalMsp: created[0].original_msp, billAvailable: created[0].bill_available, billAmount: created[0].bill_amount,
       conditionGrade: created[0].condition_grade, conditionDescription: created[0].condition_description,
+      publicationStatus: created[0].publication_status, detailsVerified: created[0].details_verified,
+      priceVerified: created[0].price_verified,
       batteryHealth: created[0].battery_health, screenSize: created[0].screen_size, stockTag: created[0].stock_tag,
       priceDrop: created[0].price_drop, inBox: created[0].in_box, keyFeatures: created[0].key_features,
       dateAdded: created[0].created_at, createdAt: created[0].created_at, updatedAt: created[0].updated_at });
@@ -289,10 +305,6 @@ router.patch('/:id', authenticate, authorize('admin', 'sales'), validate(updateP
   try {
     const { id } = req.params;
     const d = req.body;
-    const fields: string[] = [];
-    const values: unknown[] = [];
-    let idx = 1;
-
     const fieldMap: Record<string, string> = {
       category: 'category', brand: 'brand', model: 'model', storage: 'storage',
       colour: 'colour', colorHex: 'color_hex', priceInr: 'price_inr',
@@ -302,33 +314,85 @@ router.patch('/:id', authenticate, authorize('admin', 'sales'), validate(updateP
       screenSize: 'screen_size', ram: 'ram', processor: 'processor',
       stockTag: 'stock_tag', priceDrop: 'price_drop', featured: 'featured',
     };
-
-    for (const [key, col] of Object.entries(fieldMap)) {
-      if (d[key] !== undefined) {
-        fields.push(`${col} = $${idx++}`);
-        values.push(d[key]);
-      }
+    const user = getUser(req)!;
+    if ((d.publicationStatus !== undefined || d.detailsVerified !== undefined) && user.role !== 'admin') {
+      return res.status(403).json({ error: 'Only an admin can verify or publish product details.' });
     }
-    if (d.inBox) {
-      fields.push(`in_box = $${idx++}`);
-      values.push(JSON.stringify(d.inBox));
-    }
-    if (d.keyFeatures) {
-      fields.push(`key_features = $${idx++}`);
-      values.push(d.keyFeatures);
-    }
-
-    fields.push(`updated_at = now()`);
-    values.push(id);
+    if (Object.keys(d).length === 0) return res.status(400).json({ error: 'No fields to update.' });
 
     const updated = await withTransaction(async (client) => {
-      const { rows } = await client.query(
-        `UPDATE products SET ${fields.join(', ')} WHERE id = $${idx} RETURNING id`,
-        values
-      );
-      if (rows.length === 0) throw new Error('PRODUCT_NOT_FOUND');
+      const { rows: currentRows } = await client.query('SELECT * FROM products WHERE id = $1 AND deleted_at IS NULL FOR UPDATE', [id]);
+      if (currentRows.length === 0) throw new Error('PRODUCT_NOT_FOUND');
+      const current = currentRows[0];
+      const changedContentKeys = Object.keys(d).filter(key => key !== 'publicationStatus' && key !== 'detailsVerified');
+      let imagesChanged = false;
+      if (d.images !== undefined) {
+        const { rows: currentImages } = await client.query(
+          'SELECT url, alt_text, sort_order, is_primary FROM product_images WHERE product_id = $1 ORDER BY sort_order',
+          [id]
+        );
+        const requestedImages = d.images.map((image: { url: string; altText?: string; sortOrder?: number; isPrimary?: boolean }) => ({
+          url: image.url,
+          altText: image.altText || '',
+          sortOrder: image.sortOrder || 0,
+          isPrimary: image.isPrimary || false,
+        }));
+        const storedImages = currentImages.map((image: { url: string; alt_text: string; sort_order: number; is_primary: boolean }) => ({
+          url: image.url,
+          altText: image.alt_text,
+          sortOrder: image.sort_order,
+          isPrimary: image.is_primary,
+        }));
+        imagesChanged = JSON.stringify(requestedImages) !== JSON.stringify(storedImages);
+      }
+      const contentChanged = imagesChanged || changedContentKeys.some(key => {
+        if (key === 'images') return false;
+        const column = key === 'inBox' ? 'in_box' : key === 'keyFeatures' ? 'key_features' : fieldMap[key];
+        if (!column) return false;
+        const requestedValue = key === 'billAvailable' || key === 'priceDrop' || key === 'featured'
+          ? Boolean(d[key])
+          : d[key];
+        return JSON.stringify(requestedValue) !== JSON.stringify(current[column]);
+      });
+      const detailsVerified = contentChanged ? false : d.detailsVerified ?? current.details_verified;
+      const publicationStatus = contentChanged || !detailsVerified
+        ? 'draft'
+        : d.publicationStatus ?? current.publication_status;
+      if (d.publicationStatus === 'published' && contentChanged) {
+        throw new Error('SAVE_BEFORE_PUBLISH');
+      }
+      if (publicationStatus === 'published' && !detailsVerified) {
+        throw new Error('VERIFY_BEFORE_PUBLISH');
+      }
+      const priceVerified = !contentChanged && detailsVerified
+        && Number(d.priceInr ?? current.price_inr) > 0
+        && (d.detailsVerified === true || current.price_verified);
 
-      if (d.images) {
+      const fields: string[] = [];
+      const values: unknown[] = [];
+      let idx = 1;
+      for (const [key, col] of Object.entries(fieldMap)) {
+        if (d[key] !== undefined) {
+          fields.push(`${col} = $${idx++}`);
+          values.push(d[key]);
+        }
+      }
+      if (d.inBox !== undefined) {
+        fields.push(`in_box = $${idx++}`);
+        values.push(JSON.stringify(d.inBox));
+      }
+      if (d.keyFeatures !== undefined) {
+        fields.push(`key_features = $${idx++}`);
+        values.push(d.keyFeatures);
+      }
+      fields.push(`publication_status = $${idx++}`, `details_verified = $${idx++}`, `price_verified = $${idx++}`);
+      values.push(publicationStatus, detailsVerified, priceVerified);
+      fields.push('updated_at = now()');
+      values.push(id);
+
+      await client.query(`UPDATE products SET ${fields.join(', ')} WHERE id = $${idx} AND deleted_at IS NULL`, values);
+
+      if (d.images !== undefined && imagesChanged) {
         await client.query('DELETE FROM product_images WHERE product_id = $1', [id]);
         for (const img of d.images) {
           await client.query(
@@ -339,7 +403,7 @@ router.patch('/:id', authenticate, authorize('admin', 'sales'), validate(updateP
         }
       }
 
-      if (d.priceInr !== undefined) {
+      if (d.priceInr !== undefined && d.priceInr !== current.price_inr) {
         await client.query(
           `UPDATE inventory_units SET sale_price_inr = $1, updated_at = now()
            WHERE product_id = $2 AND status IN ('available', 'reserved')`,
@@ -348,14 +412,21 @@ router.patch('/:id', authenticate, authorize('admin', 'sales'), validate(updateP
       }
 
       await createAuditLog(req, 'PRODUCT_UPDATED', 'product', id, { changes: Object.keys(d) }, client);
-      return rows[0];
+      return { publicationStatus, detailsVerified };
     }).catch(error => {
       if (error instanceof Error && error.message === 'PRODUCT_NOT_FOUND') return null;
       throw error;
     });
     if (!updated) return res.status(404).json({ error: 'Product not found.' });
-    res.json({ message: 'Product updated.' });
+    res.json({
+      message: updated.publicationStatus === 'draft' && !updated.detailsVerified
+        ? 'Product changes saved as a draft for re-verification.'
+        : 'Product updated.',
+      ...updated,
+    });
   } catch (err: any) {
+    if (err.message === 'SAVE_BEFORE_PUBLISH') return res.status(400).json({ error: 'Save product changes first, then verify and publish the listing.' });
+    if (err.message === 'VERIFY_BEFORE_PUBLISH') return res.status(400).json({ error: 'Verify the product details before publishing.' });
     if (err.code === '23505') {
       return res.status(409).json({ error: 'Stock tag already exists.' });
     }
@@ -374,7 +445,10 @@ router.delete('/:id', authenticate, authorize('admin'), async (req: Request, res
          WHERE iu.product_id = $1 LIMIT 1`, [id]
       );
       if (sales.length > 0) throw new Error('PRODUCT_HAS_SALES');
-      const { rows } = await client.query('DELETE FROM products WHERE id = $1 RETURNING id, model', [id]);
+      const { rows } = await client.query(
+        'UPDATE products SET deleted_at = now(), updated_at = now() WHERE id = $1 AND deleted_at IS NULL RETURNING id, model',
+        [id]
+      );
       if (rows.length === 0) throw new Error('PRODUCT_NOT_FOUND');
       await createAuditLog(req, 'PRODUCT_DELETED', 'product', id, { model: rows[0].model }, client);
       return rows[0];
@@ -393,7 +467,7 @@ router.get('/:id/inventory', authenticate, authorize('admin', 'sales'), async (r
   try {
     const { id } = req.params;
     const { rows } = await pool.query(
-      `SELECT * FROM inventory_units WHERE product_id = $1 ORDER BY created_at DESC`,
+      `SELECT * FROM inventory_units WHERE product_id = $1 AND deleted_at IS NULL ORDER BY created_at DESC`,
       [id]
     );
     res.json(rows.map(r => ({

@@ -1,4 +1,4 @@
-import { Router, Request, Response } from 'express';
+import { Router, Request, Response, NextFunction } from 'express';
 import crypto from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import { pool } from '../db';
@@ -6,6 +6,8 @@ import { loginSchema } from '../schemas';
 import { validate } from '../middleware/validate';
 import { createAuditLog } from '../middleware/audit';
 import { authenticate, getUser } from '../middleware/authenticate';
+import { createLoginRateLimiter } from '../loginRateLimiter';
+import { getCredentialVersion } from '../utils/credentialVersion';
 
 const router = Router();
 const jwtSecret = process.env.JWT_SECRET;
@@ -13,43 +15,21 @@ if (!jwtSecret || Buffer.byteLength(jwtSecret, 'utf8') < 32) {
   throw new Error('JWT_SECRET must be configured with at least 32 bytes.');
 }
 
-// Simple in-memory rate limiter for login (5 attempts per 15 minutes per IP)
-const loginAttempts = new Map<string, { count: number; resetAt: number }>();
-const MAX_ATTEMPTS = 5;
-const WINDOW_MS = 15 * 60 * 1000;
+const loginAttempts = createLoginRateLimiter();
 
-function rateLimitLogin(req: Request, res: Response, next: Function) {
-  const key = req.ip || req.socket.remoteAddress || 'unknown';
-  const now = Date.now();
-  const entry = loginAttempts.get(key);
-
-  if (entry && now > entry.resetAt) {
-    loginAttempts.delete(key);
-  }
-
-  const current = loginAttempts.get(key);
-  if (current && current.count >= MAX_ATTEMPTS) {
-    const retryAfter = Math.ceil((current.resetAt - now) / 1000);
-    res.set('Retry-After', String(retryAfter));
-    return res.status(429).json({ error: `Too many attempts. Try again in ${retryAfter} seconds.` });
-  }
-
-  next();
+function loginAttemptKey(req: Request): string {
+  return req.ip || req.socket.remoteAddress || 'unknown';
 }
 
-function recordLoginAttempt(req: Request, success: boolean) {
-  const key = req.ip || req.socket.remoteAddress || 'unknown';
-  if (success) {
-    loginAttempts.delete(key);
+function rateLimitLogin(req: Request, res: Response, next: NextFunction): void {
+  const result = loginAttempts.consume(loginAttemptKey(req));
+  if (!result.allowed) {
+    const retryAfter = result.retryAfterSeconds ?? 1;
+    res.set('Retry-After', String(retryAfter));
+    res.status(429).json({ error: `Too many attempts. Try again in ${retryAfter} seconds.` });
     return;
   }
-  const now = Date.now();
-  const existing = loginAttempts.get(key);
-  if (existing && now < existing.resetAt) {
-    existing.count++;
-  } else {
-    loginAttempts.set(key, { count: 1, resetAt: now + WINDOW_MS });
-  }
+  next();
 }
 
 function hashPassword(password: string): string {
@@ -74,20 +54,23 @@ router.post('/login', rateLimitLogin, validate(loginSchema), async (req: Request
     );
     const user = rows[0];
     if (!user) {
-      recordLoginAttempt(req, false);
       return res.status(401).json({ error: 'Invalid credentials.' });
     }
     if (user.disabled_at) {
-      recordLoginAttempt(req, false);
       return res.status(403).json({ error: 'Account is disabled.' });
     }
     if (!verifyPassword(password, user.password_hash)) {
-      recordLoginAttempt(req, false);
       return res.status(401).json({ error: 'Invalid credentials.' });
     }
-    recordLoginAttempt(req, true);
+    loginAttempts.reset(loginAttemptKey(req));
     const token = jwt.sign(
-      { sub: user.id, email: user.email, role: user.role, name: user.name },
+      {
+        sub: user.id,
+        email: user.email,
+        role: user.role,
+        name: user.name,
+        credentialVersion: getCredentialVersion(user.password_hash, jwtSecret),
+      },
       jwtSecret,
       { expiresIn: '8h' }
     );
